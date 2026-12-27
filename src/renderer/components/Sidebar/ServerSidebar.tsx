@@ -2,11 +2,14 @@ import React, { useMemo, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  CornerDownRight,
   Edit3,
+  Layers,
   Plus,
   Search,
   Server,
   Sparkles,
+  Star,
   Trash2,
 } from 'lucide-react';
 import type {
@@ -22,10 +25,10 @@ interface ServerSidebarProps {
   activeSessionId: string | null;
   activeMetrics: SystemMetricsSnapshot | null;
   connectingProfileId: string | null;
-  onConnectProfile: (profile: ServerProfile) => void;
+  onConnectProfile: (profile: ServerProfile, environmentId?: string) => void;
   onSelectSession: (sessionId: string) => void;
   onNewProfile: () => void;
-  onEditProfile: (profile: ServerProfile) => void;
+  onEditProfile: (profile: ServerProfile, initialTab?: 'connection' | 'environments') => void;
   onDeleteProfile: (profile: ServerProfile) => void;
 }
 
@@ -44,10 +47,13 @@ export const ServerSidebar: React.FC<ServerSidebarProps> = ({
   const [collapsed, setCollapsed] = useState(false);
   const [query, setQuery] = useState('');
 
-  const sessionByProfileId = useMemo(() => {
+  const sessionsByKey = useMemo(() => {
     const map = new Map<string, ActiveSessionInfo>();
     for (const s of sessions) {
-      map.set(s.profileId, s);
+      map.set(`${s.profileId}::${s.environmentId || '__base__'}`, s);
+      if (!map.has(s.profileId)) {
+        map.set(s.profileId, s);
+      }
     }
     return map;
   }, [sessions]);
@@ -60,7 +66,13 @@ export const ServerSidebar: React.FC<ServerSidebarProps> = ({
         p.name.toLowerCase().includes(q) ||
         p.host.toLowerCase().includes(q) ||
         p.group.toLowerCase().includes(q) ||
-        p.username.toLowerCase().includes(q)
+        p.username.toLowerCase().includes(q) ||
+        (p.environments?.some(
+          (e) =>
+            e.name.toLowerCase().includes(q) ||
+            (e.workingDir?.toLowerCase().includes(q) ?? false)
+        ) ??
+          false)
       );
     });
 
@@ -101,7 +113,7 @@ export const ServerSidebar: React.FC<ServerSidebarProps> = ({
             <Plus size={16} />
           </button>
           {profiles.map((p) => {
-            const sess = sessionByProfileId.get(p.id);
+            const sess = sessionsByKey.get(p.id);
             const isActive = sess?.sessionId === activeSessionId;
             return (
               <button
@@ -177,7 +189,7 @@ export const ServerSidebar: React.FC<ServerSidebarProps> = ({
             type="search"
             className="input-box"
             style={{ paddingLeft: 28 }}
-            placeholder="Filtrer hôte, groupe..."
+            placeholder="Filtrer hôte, environnement..."
             aria-label="Filtrer les serveurs"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -195,70 +207,154 @@ export const ServerSidebar: React.FC<ServerSidebarProps> = ({
             <div key={groupName}>
               <div className="server-group-label">{groupName}</div>
               {items.map((p) => {
-                const sess = sessionByProfileId.get(p.id);
-                const isActive = sess?.sessionId === activeSessionId;
+                const defaultEnv = p.environments?.find((e) => e.defaultForProfile);
+                const baseKey = `${p.id}::${defaultEnv?.id || '__base__'}`;
+                const baseSess = sessionsByKey.get(baseKey);
+                const anySess = sessionsByKey.get(p.id);
+                const isActive = baseSess?.sessionId === activeSessionId;
                 const isConnecting = connectingProfileId === p.id;
                 return (
-                  <div
-                    key={p.id}
-                    className={`server-item ${isActive ? 'active' : ''}`}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => (sess ? onSelectSession(sess.sessionId) : onConnectProfile(p))}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        if (sess) onSelectSession(sess.sessionId);
-                        else onConnectProfile(p);
+                  <div key={p.id} style={{ marginBottom: 4 }}>
+                    <div
+                      className={`server-item ${isActive ? 'active' : ''}`}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() =>
+                        baseSess ? onSelectSession(baseSess.sessionId) : onConnectProfile(p)
                       }
-                    }}
-                  >
-                    <span
-                      className="session-tab-dot"
-                      style={{
-                        background: sess ? 'var(--ok)' : p.color,
-                        boxShadow: sess ? '0 0 8px var(--ok)' : 'none',
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          if (baseSess) onSelectSession(baseSess.sessionId);
+                          else onConnectProfile(p);
+                        }
                       }}
-                    />
-                    <div className="server-item-info">
-                      <div className="server-item-name">
-                        <span className="trunc">{p.name}</span>
-                        {p.isDemo && (
-                          <span className="badge badge-info" style={{ fontSize: 9.5, padding: '1px 5px' }}>
-                            <Sparkles size={9} /> Démo
-                          </span>
-                        )}
+                    >
+                      <span
+                        className="session-tab-dot"
+                        style={{
+                          background: anySess ? 'var(--ok)' : p.color,
+                          boxShadow: anySess ? '0 0 8px var(--ok)' : 'none',
+                        }}
+                      />
+                      <div className="server-item-info">
+                        <div className="server-item-name">
+                          <span className="trunc">{p.name}</span>
+                          {p.isDemo && (
+                            <span className="badge badge-info" style={{ fontSize: 9.5, padding: '1px 5px' }}>
+                              <Sparkles size={9} /> Démo
+                            </span>
+                          )}
+                        </div>
+                        <div className="server-item-host trunc">
+                          {isConnecting ? 'Connexion...' : `${p.username}@${p.host}:${p.port}`}
+                        </div>
                       </div>
-                      <div className="server-item-host trunc">
-                        {isConnecting ? 'Connexion...' : `${p.username}@${p.host}:${p.port}`}
+
+                      <div
+                        className="server-item-actions"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="Configurer les environnements / scripts de connexion"
+                          aria-label={`Environnements de ${p.name}`}
+                          onClick={() => onEditProfile(p, 'environments')}
+                        >
+                          <Layers size={13} color="var(--accent)" />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="Modifier le profil"
+                          aria-label={`Modifier ${p.name}`}
+                          onClick={() => onEditProfile(p, 'connection')}
+                        >
+                          <Edit3 size={13} />
+                        </button>
+                        {!p.isDemo && (
+                          <button
+                            type="button"
+                            className="icon-btn danger"
+                            title="Supprimer le profil"
+                            aria-label={`Supprimer ${p.name}`}
+                            onClick={() => onDeleteProfile(p)}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
                       </div>
                     </div>
 
-                    <div
-                      className="server-item-actions"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title="Modifier le profil"
-                        aria-label={`Modifier ${p.name}`}
-                        onClick={() => onEditProfile(p)}
+                    {/* Server Connection Environments sub-items */}
+                    {p.environments && p.environments.length > 0 && (
+                      <div
+                        style={{
+                          paddingLeft: 14,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 2,
+                          marginTop: 2,
+                        }}
                       >
-                        <Edit3 size={13} />
-                      </button>
-                      {!p.isDemo && (
-                        <button
-                          type="button"
-                          className="icon-btn danger"
-                          title="Supprimer le profil"
-                          aria-label={`Supprimer ${p.name}`}
-                          onClick={() => onDeleteProfile(p)}
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      )}
-                    </div>
+                        {p.environments.map((env) => {
+                          const envSess = sessionsByKey.get(`${p.id}::${env.id}`);
+                          const envActive = envSess?.sessionId === activeSessionId;
+                          return (
+                            <button
+                              key={env.id}
+                              type="button"
+                              className={`server-item ${envActive ? 'active' : ''}`}
+                              style={{ padding: '5px 8px', gap: 6, marginBottom: 0 }}
+                              title={`Se connecter avec l’environnement "${env.name}"${env.workingDir ? ` (${env.workingDir})` : ''}`}
+                              onClick={() =>
+                                envSess
+                                  ? onSelectSession(envSess.sessionId)
+                                  : onConnectProfile(p, env.id)
+                              }
+                            >
+                              <CornerDownRight
+                                size={11}
+                                color="var(--text-muted)"
+                                style={{ flexShrink: 0 }}
+                              />
+                              <span
+                                className="session-tab-dot"
+                                style={{
+                                  width: 6,
+                                  height: 6,
+                                  background: envSess ? 'var(--ok)' : env.color || p.color,
+                                }}
+                              />
+                              <div className="server-item-info">
+                                <span
+                                  className="trunc"
+                                  style={{
+                                    fontSize: 11.5,
+                                    fontWeight: envActive ? 600 : 500,
+                                    color: 'var(--text-primary)',
+                                  }}
+                                >
+                                  {env.name}
+                                </span>
+                                {env.workingDir && (
+                                  <span
+                                    className="mono trunc"
+                                    style={{ fontSize: 10, color: 'var(--text-muted)' }}
+                                  >
+                                    {env.workingDir}
+                                  </span>
+                                )}
+                              </div>
+                              {env.defaultForProfile && (
+                                <Star size={10} color="var(--warn)" fill="var(--warn)" />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 );
               })}

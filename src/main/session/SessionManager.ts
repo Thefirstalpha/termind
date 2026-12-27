@@ -6,6 +6,7 @@ import type {
   SessionStatus,
   SystemMetricsSnapshot,
 } from '../../shared/types';
+import { buildEnvironmentInitScript } from '../../shared/environments';
 import type { TermindStore } from '../storage/store';
 import { AuditLogger, extractErrorDetail } from '../logging/AuditLogger';
 import type { ServerSessionDriver } from './types';
@@ -50,21 +51,33 @@ export class SessionManager {
     return this.sessions.get(sessionId)?.info;
   }
 
-  public async connect(profileId: string): Promise<ActiveSessionInfo> {
+  public async connect(profileId: string, environmentId?: string): Promise<ActiveSessionInfo> {
     const profile = this.store.getProfileWithSecrets(profileId);
     if (!profile) {
       throw new Error('Profil serveur introuvable.');
     }
 
+    const env =
+      environmentId === '__base__'
+        ? undefined
+        : environmentId
+          ? profile.environments?.find((e) => e.id === environmentId)
+          : profile.environments?.find((e) => e.defaultForProfile);
+
+    const startupCommand = buildEnvironmentInitScript(env);
     const sessionId = crypto.randomUUID();
-    const initialCwd = profile.username === 'root' ? '/root' : `/home/${profile.username}`;
+    const initialCwd =
+      env?.workingDir?.trim() || (profile.username === 'root' ? '/root' : `/home/${profile.username}`);
     const info: ActiveSessionInfo = {
       sessionId,
       profileId: profile.id,
       profileName: profile.name,
+      environmentId: env?.id,
+      environmentName: env?.name,
+      startupCommand,
       host: profile.host,
       username: profile.username,
-      color: profile.color,
+      color: env?.color || profile.color,
       status: 'connecting',
       telemetryMode: profile.isDemo ? 'demo' : 'agentless',
       isDemo: Boolean(profile.isDemo),
@@ -125,8 +138,16 @@ export class SessionManager {
       sessionId,
       serverName: profile.name,
       host: profile.host,
-      title: `Connexion à ${profile.name}`,
-      message: `Ouverture de session ${profile.isDemo ? 'Démo' : 'SSH'} vers ${profile.username}@${profile.host}:${profile.port} (auth: ${profile.authType}).`,
+      title: `Connexion à ${profile.name}${env ? ` · ${env.name}` : ''}`,
+      message: `Ouverture de session ${profile.isDemo ? 'Démo' : 'SSH'} vers ${profile.username}@${profile.host}:${profile.port} (auth: ${profile.authType})${env ? ` avec l’environnement "${env.name}"` : ''}.`,
+      meta: env
+        ? {
+            environmentId: env.id,
+            environmentName: env.name,
+            workingDir: env.workingDir,
+            startupScript: env.startupScript,
+          }
+        : undefined,
     });
 
     try {

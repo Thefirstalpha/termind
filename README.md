@@ -26,7 +26,8 @@ Dès le premier lancement, un **serveur Linux de démonstration interactif (`pro
 ## Fonctionnalités principales
 
 ### Terminal SSH, SFTP & Éditeur intégré
-- **Gestionnaire de connexions SSH** : profils regroupés par environnement, couleurs d'onglets, authentification par mot de passe (chiffré localement via `safeStorage`/DPAPI), clé privée (`Ed25519`/`RSA`) ou agent OpenSSH.
+- **Gestionnaire de connexions SSH & Environnements** : profils regroupés par environnement, couleurs d'onglets, authentification par mot de passe (chiffré localement via `safeStorage`/DPAPI), clé privée (`Ed25519`/`RSA`) ou agent OpenSSH. Chaque serveur peut définir plusieurs **environnements de session** (dossier initial synchronisé avec SFTP, variables `export KEY=VALUE` et script de démarrage ex. `source .venv/bin/activate`, `conda activate`, `docker compose ps`).
+- **Macros & Raccourcis de commandes (`Ctrl+Shift+M`)** : enregistrez des commandes simples ou scripts multi-lignes (globaux ou dédiés à un serveur), assignez-leur des raccourcis clavier personnalisés (`Ctrl+Alt+1`…) et choisissez l'exécution automatique ou l'insertion éditable dans le terminal.
 - **Terminal multi-onglets (`xterm.js`)** : sessions persistantes entre les changements de vues, recherche intégrée (`Ctrl+Shift+F`), copier/coller (`Ctrl+Shift+C`/`V`), redimensionnement PTY automatique.
 - **Explorateur SFTP façon MobaXterm** : synchronisation bidirectionnelle **Terminal ↔ SFTP** (suivi automatique des `cd` via OSC 7 / prompt, et bouton `cd` vers le terminal), téléversement / glisser-déposer, téléchargement, création et suppression.
 - **Éditeur CodeMirror 6 intégré** : coloration syntaxique (Nginx, YAML, Dockerfile, Bash, Python, JSON, JS/TS, `.conf`/`.service`, SQL, Markdown) et sauvegarde directe `Ctrl+S` via SFTP.
@@ -85,6 +86,8 @@ pnpm start
 | Raccourci | Action |
 | :--- | :--- |
 | `Ctrl + Shift + A` | Afficher / masquer le panneau Copilote IA |
+| `Ctrl + Shift + M` | Ouvrir la palette de Macros & Raccourcis de commandes |
+| `Ctrl + Alt + 1..9` | Exécuter directement vos macros assignées à un raccourci clavier |
 | `Ctrl + Shift + L` | Ouvrir / fermer la vue Journaux & Audit |
 | `Ctrl + Shift + F` | Rechercher dans le terminal actif |
 | `Ctrl + Shift + C` / `V` | Copier / coller dans le terminal |

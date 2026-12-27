@@ -3,6 +3,7 @@ import type {
   AiConfigSavePayload,
   AiRunEvent,
   LogEntry,
+  MacroShortcutSavePayload,
   MetricsEvent,
   RendererLogPayload,
   ServerProfileSavePayload,
@@ -36,9 +37,16 @@ const api: TermindApi = {
   pickKeyFile: () => ipcRenderer.invoke('termind:profiles:pickKeyFile'),
 
   // Sessions
-  connectSession: (profileId: string) => ipcRenderer.invoke('termind:sessions:connect', profileId),
+  connectSession: (profileId: string, environmentId?: string) =>
+    ipcRenderer.invoke('termind:sessions:connect', profileId, environmentId),
   disconnectSession: (sessionId: string) => ipcRenderer.invoke('termind:sessions:disconnect', sessionId),
   listSessions: () => ipcRenderer.invoke('termind:sessions:list'),
+
+  // Macros & Command Shortcuts
+  listMacros: () => ipcRenderer.invoke('termind:macros:list'),
+  saveMacro: (payload: MacroShortcutSavePayload) => ipcRenderer.invoke('termind:macros:save', payload),
+  deleteMacro: (id: string) => ipcRenderer.invoke('termind:macros:delete', id),
+  recordMacroUsage: (id: string) => ipcRenderer.invoke('termind:macros:usage', id),
 
   // Terminals
   openTerminal: (sessionId, cols, rows, initialCommand) =>

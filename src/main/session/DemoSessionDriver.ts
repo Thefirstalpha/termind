@@ -484,8 +484,21 @@ systemctl is-active nginx postgresql docker
       this.callbacks.onTerminalCwd(terminalId, state.cwd);
 
       if (initialCommand) {
-        this.callbacks.onTerminalData(terminalId, this.formatPrompt(state.cwd) + initialCommand + '\r\n');
-        void this.handleDemoShellLine(terminalId, state, initialCommand);
+        const initLines = initialCommand
+          .replace(/\r\n/g, '\n')
+          .split('\n')
+          .map((l) => l.trim())
+          .filter(Boolean);
+        void (async () => {
+          for (let i = 0; i < initLines.length; i++) {
+            const line = initLines[i];
+            if (i === 0) {
+              this.callbacks.onTerminalData(terminalId, this.formatPrompt(state.cwd));
+            }
+            this.callbacks.onTerminalData(terminalId, line + '\r\n');
+            await this.handleDemoShellLine(terminalId, state, line);
+          }
+        })();
       } else {
         this.callbacks.onTerminalData(terminalId, this.formatPrompt(state.cwd));
       }
@@ -568,14 +581,24 @@ systemctl is-active nginx postgresql docker
     const cmd = parts[0];
 
     if (cmd === 'cd') {
-      const target = this.resolvePath(state.cwd, parts[1] || '/home/sysadmin');
+      const rawTarget = (parts.slice(1).join(' ') || '/home/sysadmin').replace(/^['"]|['"]$/g, '');
+      const target = this.resolvePath(state.cwd, rawTarget);
       const node = this.vfs.get(target);
       if (!node || !node.isDirectory) {
-        this.callbacks.onTerminalData(terminalId, `bash: cd: ${parts[1]}: No such file or directory\r\n`);
+        this.callbacks.onTerminalData(terminalId, `bash: cd: ${rawTarget}: No such file or directory\r\n`);
       } else {
         state.cwd = target;
         this.callbacks.onTerminalCwd(terminalId, target);
       }
+      this.callbacks.onTerminalData(terminalId, this.formatPrompt(state.cwd));
+      return;
+    }
+
+    if (cmd === 'export' || cmd === 'source') {
+      this.callbacks.onTerminalData(
+        terminalId,
+        cmd === 'source' ? `\x1b[32m[env] ${line} chargé.\x1b[0m\r\n` : ''
+      );
       this.callbacks.onTerminalData(terminalId, this.formatPrompt(state.cwd));
       return;
     }
@@ -753,8 +776,13 @@ systemctl is-active nginx postgresql docker
         await this.sftpDelete(target, node.isDirectory);
         return ok('');
       }
-      case 'echo':
-        return ok(args.join(' ').replace(/^["']|["']$/g, '') + '\n');
+      case 'echo': {
+        const msg = args
+          .join(' ')
+          .replace(/\$\(pwd\)/g, cwd)
+          .replace(/^["']|["']$/g, '');
+        return ok(msg + '\n');
+      }
       case 'ps':
         return ok(
           '  PID USER       %CPU %MEM COMMAND\n' +

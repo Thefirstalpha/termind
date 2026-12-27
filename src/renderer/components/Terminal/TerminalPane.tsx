@@ -94,21 +94,31 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     });
 
     term.attachCustomKeyEventHandler((ev) => {
-      if (ev.type === 'keydown' && ev.ctrlKey && ev.shiftKey && ev.key.toLowerCase() === 'f') {
-        setSearchOpen((prev) => !prev);
-        setTimeout(() => searchInputRef.current?.focus(), 20);
-        return false;
-      }
-      if (ev.type === 'keydown' && ev.ctrlKey && ev.shiftKey && ev.key.toLowerCase() === 'c') {
-        const sel = term.getSelection();
-        if (sel) void navigator.clipboard.writeText(sel);
-        return false;
-      }
-      if (ev.type === 'keydown' && ev.ctrlKey && ev.shiftKey && ev.key.toLowerCase() === 'v') {
-        void navigator.clipboard.readText().then((txt) => {
-          if (txt) void window.termind.writeTerminal(sessionId, terminalId, txt);
-        });
-        return false;
+      if (ev.type === 'keydown') {
+        const k = ev.key.toLowerCase();
+        // Let Termind global shortcuts (AI, Logs, Macros, Ctrl+Alt+* custom macros) bubble cleanly without sending escape codes to bash
+        if (ev.ctrlKey && ev.shiftKey && (k === 'a' || k === 'l' || k === 'm')) {
+          return false;
+        }
+        if (ev.ctrlKey && ev.altKey && !['control', 'alt', 'shift', 'meta'].includes(k)) {
+          return false;
+        }
+        if (ev.ctrlKey && ev.shiftKey && k === 'f') {
+          setSearchOpen((prev) => !prev);
+          setTimeout(() => searchInputRef.current?.focus(), 20);
+          return false;
+        }
+        if (ev.ctrlKey && ev.shiftKey && k === 'c') {
+          const sel = term.getSelection();
+          if (sel) void navigator.clipboard.writeText(sel);
+          return false;
+        }
+        if (ev.ctrlKey && ev.shiftKey && k === 'v') {
+          void navigator.clipboard.readText().then((txt) => {
+            if (txt) void window.termind.writeTerminal(sessionId, terminalId, txt);
+          });
+          return false;
+        }
       }
       return true;
     });

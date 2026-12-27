@@ -2,6 +2,16 @@ export type AuthType = 'password' | 'privateKey' | 'agent';
 export type TelemetryPreference = 'auto' | 'agentless' | 'agent';
 export type ActiveTelemetryMode = 'agentless' | 'agent' | 'demo';
 
+export interface ServerEnvironment {
+  id: string;
+  name: string;
+  color?: string;
+  workingDir?: string;
+  envVars?: Record<string, string>;
+  startupScript?: string;
+  defaultForProfile?: boolean;
+}
+
 export interface ServerProfile {
   id: string;
   name: string;
@@ -13,6 +23,7 @@ export interface ServerProfile {
   group: string;
   color: string;
   telemetryMode: TelemetryPreference;
+  environments?: ServerEnvironment[];
   isDemo?: boolean;
   hasPassword?: boolean;
   hasPassphrase?: boolean;
@@ -33,7 +44,33 @@ export interface ServerProfileSavePayload {
   group: string;
   color: string;
   telemetryMode: TelemetryPreference;
+  environments?: ServerEnvironment[];
   isDemo?: boolean;
+}
+
+// --- Macros & Command Shortcuts ---
+export interface MacroShortcut {
+  id: string;
+  name: string;
+  category: string;
+  description?: string;
+  command: string;
+  shortcut?: string;
+  autoExecute: boolean;
+  scopeProfileId?: string;
+  createdAt: number;
+  usageCount: number;
+}
+
+export interface MacroShortcutSavePayload {
+  id?: string;
+  name: string;
+  category: string;
+  description?: string;
+  command: string;
+  shortcut?: string;
+  autoExecute: boolean;
+  scopeProfileId?: string;
 }
 
 export type SessionStatus = 'connecting' | 'connected' | 'disconnected' | 'error';
@@ -182,6 +219,9 @@ export interface ActiveSessionInfo {
   sessionId: string;
   profileId: string;
   profileName: string;
+  environmentId?: string;
+  environmentName?: string;
+  startupCommand?: string;
   host: string;
   username: string;
   color: string;
@@ -445,9 +485,15 @@ export interface TermindApi {
   pickKeyFile: () => Promise<string | null>;
 
   // Sessions
-  connectSession: (profileId: string) => Promise<ActiveSessionInfo>;
+  connectSession: (profileId: string, environmentId?: string) => Promise<ActiveSessionInfo>;
   disconnectSession: (sessionId: string) => Promise<void>;
   listSessions: () => Promise<ActiveSessionInfo[]>;
+
+  // Macros & Command Shortcuts
+  listMacros: () => Promise<MacroShortcut[]>;
+  saveMacro: (payload: MacroShortcutSavePayload) => Promise<MacroShortcut>;
+  deleteMacro: (id: string) => Promise<void>;
+  recordMacroUsage: (id: string) => Promise<void>;
 
   // Terminals
   openTerminal: (sessionId: string, cols: number, rows: number, initialCommand?: string) => Promise<{ terminalId: string }>;

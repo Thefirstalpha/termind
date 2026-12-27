@@ -210,18 +210,25 @@ export class SshSessionDriver implements ServerSessionDriver {
     });
 
     if (initialCommand) {
-      stream.write(`${initialCommand}\n`);
-      this.logger.log({
-        level: 'info',
-        category: 'command',
-        source: 'user',
-        sessionId: this.sessionId,
-        serverName: this.profile.name,
-        host: this.profile.host,
-        title: `Terminal initial : ${initialCommand}`,
-        message: `Commande lancée à l’ouverture du terminal interactif.`,
-        command: { command: initialCommand, channel: 'pty' },
-      });
+      const normalized = initialCommand.replace(/\r\n/g, '\n').trim();
+      if (normalized) {
+        setTimeout(() => {
+          if (this.terminals.has(terminalId)) {
+            stream.write(`${normalized}\n`);
+          }
+        }, 180);
+        this.logger.log({
+          level: 'info',
+          category: 'command',
+          source: 'system',
+          sessionId: this.sessionId,
+          serverName: this.profile.name,
+          host: this.profile.host,
+          title: `Script de connexion : ${normalized.split('\n')[0].slice(0, 80)}`,
+          message: `Script d’initialisation envoyé dans le terminal à l’ouverture.`,
+          command: { command: normalized, channel: 'pty' },
+        });
+      }
     }
 
     return terminalId;

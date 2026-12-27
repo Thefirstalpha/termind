@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   AiConfigSavePayload,
+  MacroShortcutSavePayload,
   RendererLogPayload,
   ServerProfileSavePayload,
   TelemetryPreference,
@@ -85,13 +86,29 @@ function registerIpcHandlers(): void {
   });
 
   // Sessions
-  ipcMain.handle('termind:sessions:connect', (_e, profileId: string) =>
-    sessionManager.connect(profileId)
+  ipcMain.handle('termind:sessions:connect', (_e, profileId: string, environmentId?: string) =>
+    sessionManager.connect(profileId, environmentId)
   );
   ipcMain.handle('termind:sessions:disconnect', (_e, sessionId: string) =>
     sessionManager.disconnect(sessionId)
   );
   ipcMain.handle('termind:sessions:list', () => sessionManager.listSessions());
+
+  // Macros & Command Shortcuts
+  ipcMain.handle('termind:macros:list', () => store.listMacros());
+  ipcMain.handle('termind:macros:save', (_e, payload: MacroShortcutSavePayload) => {
+    const saved = store.saveMacro(payload);
+    auditLogger.log({
+      level: 'info',
+      category: 'app',
+      source: 'user',
+      title: `Macro enregistrée : ${saved.name}`,
+      message: `Commande : ${saved.command}${saved.shortcut ? ` | Raccourci : ${saved.shortcut}` : ''}`,
+    });
+    return saved;
+  });
+  ipcMain.handle('termind:macros:delete', (_e, id: string) => store.deleteMacro(id));
+  ipcMain.handle('termind:macros:usage', (_e, id: string) => store.recordMacroUsage(id));
 
   // Terminals
   ipcMain.handle(

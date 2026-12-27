@@ -8,6 +8,7 @@ import {
   FolderTree,
   Gauge,
   HardDrive,
+  Layers,
   ListChecks,
   Maximize2,
   Minus,
@@ -29,10 +30,15 @@ import type {
   AiConfig,
   AiMessage,
   LogEntry,
+  MacroShortcut,
   ServerProfile,
   SftpEntry,
   SystemMetricsSnapshot,
 } from '../shared/types';
+import {
+  buildEnvironmentInitScript,
+  eventToShortcutString,
+} from '../shared/environments';
 import { ServerSidebar } from './components/Sidebar/ServerSidebar';
 import { TerminalPane } from './components/Terminal/TerminalPane';
 import { SftpExplorer } from './components/Files/SftpExplorer';
@@ -44,6 +50,8 @@ import { DockerView } from './components/Admin/DockerView';
 import { SecurityView } from './components/Security/SecurityView';
 import { LogsViewer } from './components/Logs/LogsViewer';
 import { AiCopilotPanel } from './components/Ai/AiCopilotPanel';
+import { MacroDrawer } from './components/Macros/MacroDrawer';
+import { MacroModal } from './components/Macros/MacroModal';
 import { ProfileModal } from './components/Modals/ProfileModal';
 import { AgentModal } from './components/Modals/AgentModal';
 import { AiSettingsModal } from './components/Modals/AiSettingsModal';
@@ -120,8 +128,15 @@ export const App: React.FC = () => {
   logsOpenRef.current = logsOpen;
 
   const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [profileModalTab, setProfileModalTab] = useState<'connection' | 'environments'>('connection');
   const [editingProfile, setEditingProfile] = useState<ServerProfile | null>(null);
   const [deleteProfileTarget, setDeleteProfileTarget] = useState<ServerProfile | null>(null);
+
+  const [macros, setMacros] = useState<MacroShortcut[]>([]);
+  const [macroDrawerOpen, setMacroDrawerOpen] = useState(false);
+  const [macroModalOpen, setMacroModalOpen] = useState(false);
+  const [editingMacro, setEditingMacro] = useState<MacroShortcut | null>(null);
+  const [deleteMacroTarget, setDeleteMacroTarget] = useState<MacroShortcut | null>(null);
 
   const [isMaximized, setIsMaximized] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -158,6 +173,7 @@ export const App: React.FC = () => {
     void window.termind.getAiConfig().then(setAiConfig);
     void window.termind.windowIsMaximized().then(setIsMaximized);
     void window.termind.listLogs().then(setLogs);
+    void window.termind.listMacros().then(setMacros);
   }, []);
 
   // Capture renderer uncaught errors / unhandled promise rejections without truncation
@@ -324,17 +340,22 @@ export const App: React.FC = () => {
     );
   }, [activeUi]);
 
-  // Connect to a profile and open initial terminal
+  // Connect to a profile (optionally with a specific connection environment) and open initial terminal
   const handleConnectProfile = useCallback(
-    async (profile: ServerProfile) => {
+    async (profile: ServerProfile, environmentId?: string) => {
       setConnectingProfileId(profile.id);
       try {
-        const info = await window.termind.connectSession(profile.id);
-        const { terminalId } = await window.termind.openTerminal(info.sessionId, 110, 30);
+        const info = await window.termind.connectSession(profile.id, environmentId);
+        const { terminalId } = await window.termind.openTerminal(
+          info.sessionId,
+          110,
+          30,
+          info.startupCommand
+        );
         const initialTerm: TerminalTabItem = {
           kind: 'terminal',
           id: terminalId,
-          title: 'bash #1',
+          title: info.environmentName || 'bash #1',
         };
         const initialSnap = await window.termind.getMetricsSnapshot(info.sessionId);
 
@@ -354,8 +375,12 @@ export const App: React.FC = () => {
             activeAiRunId: null,
           },
         }));
+        setLogsOpen(false);
         setActiveSessionId(info.sessionId);
-        notify(`Connecté à ${profile.name}`, 'ok');
+        notify(
+          `Connecté à ${profile.name}${info.environmentName ? ` · ${info.environmentName}` : ''}`,
+          'ok'
+        );
       } catch (err) {
         notify(err instanceof Error ? err.message : String(err), 'error');
       } finally {
@@ -364,6 +389,112 @@ export const App: React.FC = () => {
     },
     [notify]
   );
+
+  const handleRunMacro = useCallback(
+    (macro: MacroShortcut, forceInsertOnly = false) => {
+      if (!activeSessionId || !activeSession) {
+        notify('Connectez-vous à un serveur pour exécuter une macro.', 'info');
+        return;
+      }
+      const st = sessionStateMap[activeSessionId];
+      if (!st) return;
+
+      const targetTerm =
+        st.tabs.find((t) => t.kind === 'terminal' && t.id === st.activeTabId) ||
+        st.tabs.find((t) => t.kind === 'terminal');
+
+      const shouldExec = macro.autoExecute && !forceInsertOnly;
+      const payload = shouldExec ? `${macro.command.replace(/\r?\n$/, '')}\n` : macro.command;
+
+      setLogsOpen(false);
+      if (targetTerm) {
+        updateSessionState(activeSessionId, (cur) => ({
+          ...cur,
+          activeView: 'terminal',
+          activeTabId: targetTerm.id,
+        }));
+        void window.termind.writeTerminal(activeSessionId, targetTerm.id, payload);
+      } else {
+        void window.termind
+          .openTerminal(activeSessionId, 110, 30, shouldExec ? macro.command : undefined)
+          .then(({ terminalId }) => {
+            updateSessionState(activeSessionId, (cur) => ({
+              ...cur,
+              activeView: 'terminal',
+              tabs: [...cur.tabs, { kind: 'terminal', id: terminalId, title: macro.name }],
+              activeTabId: terminalId,
+            }));
+            if (!shouldExec) {
+              setTimeout(() => void window.termind.writeTerminal(activeSessionId, terminalId, payload), 180);
+            }
+          });
+      }
+
+      void window.termind.recordMacroUsage(macro.id);
+      setMacros((prev) =>
+        prev.map((m) => (m.id === macro.id ? { ...m, usageCount: (m.usageCount || 0) + 1 } : m))
+      );
+      void window.termind.logFromRenderer({
+        level: 'info',
+        category: 'command',
+        source: 'user',
+        sessionId: activeSessionId,
+        serverName: activeSession.profileName,
+        title: `Macro ${shouldExec ? 'exécutée' : 'insérée'} : ${macro.name}`,
+        message: macro.command,
+        meta: { macroId: macro.id, shortcut: macro.shortcut, autoExecute: shouldExec },
+      });
+      notify(
+        `${shouldExec ? 'Macro exécutée' : 'Commande insérée'} : ${macro.name}`,
+        'info'
+      );
+    },
+    [activeSessionId, activeSession, sessionStateMap, updateSessionState, notify]
+  );
+
+  // Match custom macro shortcuts globally (Ctrl+Alt+1, etc.) + Ctrl+Shift+M
+  const runMacroRef = useRef(handleRunMacro);
+  runMacroRef.current = handleRunMacro;
+  const macrosRef = useRef(macros);
+  macrosRef.current = macros;
+  const activeSessionRef = useRef(activeSession);
+  activeSessionRef.current = activeSession;
+
+  useEffect(() => {
+    const onMacroKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        setMacroDrawerOpen((prev) => !prev);
+        return;
+      }
+      // Do not trigger macro shortcuts while a modal dialog is open or user is typing in a text input/textarea
+      if (document.querySelector('dialog[open]')) return;
+      const target = e.target as HTMLElement | null;
+      const inRegularInput =
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') &&
+        !target.classList.contains('xterm-helper-textarea');
+      if (inRegularInput) return;
+
+      const combo = eventToShortcutString(e);
+      if (!combo) return;
+
+      const curSess = activeSessionRef.current;
+      if (!curSess) return;
+      // Prefer profile-scoped macro first, then global macro
+      const match =
+        macrosRef.current.find(
+          (m) => m.shortcut === combo && m.scopeProfileId === curSess.profileId
+        ) || macrosRef.current.find((m) => m.shortcut === combo && !m.scopeProfileId);
+
+      if (match) {
+        e.preventDefault();
+        runMacroRef.current(match);
+      }
+    };
+    window.addEventListener('keydown', onMacroKey, true);
+    return () => window.removeEventListener('keydown', onMacroKey, true);
+  }, []);
 
   const handleCloseSession = async (sessionId: string) => {
     await window.termind.disconnectSession(sessionId);
@@ -561,7 +692,7 @@ export const App: React.FC = () => {
                     style={{ background: s.status === 'connected' ? s.color : 'var(--crit)' }}
                   />
                   <span className="trunc" style={{ fontSize: 12, fontWeight: isAct ? 600 : 500 }}>
-                    {s.profileName}
+                    {s.environmentName ? `${s.profileName} · ${s.environmentName}` : s.profileName}
                   </span>
                   {last && (
                     <span className="mono num" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
@@ -615,6 +746,16 @@ export const App: React.FC = () => {
               </span>
             </button>
           )}
+
+          <button
+            type="button"
+            className="tb-pill"
+            onClick={() => setMacroDrawerOpen(true)}
+            title="Ouvrir la palette de Macros & Raccourcis de commandes (Ctrl+Shift+M)"
+          >
+            <Zap size={12} color="var(--warn)" />
+            <span>Macros</span>
+          </button>
 
           <button
             type="button"
@@ -706,17 +847,19 @@ export const App: React.FC = () => {
           activeSessionId={activeSessionId}
           activeMetrics={activeSnapshot}
           connectingProfileId={connectingProfileId}
-          onConnectProfile={(p) => void handleConnectProfile(p)}
+          onConnectProfile={(p, envId) => void handleConnectProfile(p, envId)}
           onSelectSession={(sid) => {
             setLogsOpen(false);
             setActiveSessionId(sid);
           }}
           onNewProfile={() => {
             setEditingProfile(null);
+            setProfileModalTab('connection');
             setProfileModalOpen(true);
           }}
-          onEditProfile={(p) => {
+          onEditProfile={(p, initialTab = 'connection') => {
             setEditingProfile(p);
+            setProfileModalTab(initialTab);
             setProfileModalOpen(true);
           }}
           onDeleteProfile={(p) => setDeleteProfileTarget(p)}
@@ -1005,12 +1148,67 @@ export const App: React.FC = () => {
                             >
                               <Plus size={14} />
                             </button>
+
+                            {(() => {
+                              const prof = profiles.find((p) => p.id === sess.profileId);
+                              const envs = prof?.environments ?? [];
+                              if (envs.length === 0) return null;
+                              return (
+                                <select
+                                  className="input-box"
+                                  style={{
+                                    width: 'auto',
+                                    maxWidth: 165,
+                                    height: 24,
+                                    fontSize: 11,
+                                    padding: '0 6px',
+                                  }}
+                                  aria-label="Ouvrir un onglet terminal dans un environnement"
+                                  value=""
+                                  onChange={(e) => {
+                                    const picked = envs.find((en) => en.id === e.target.value);
+                                    if (!picked) return;
+                                    const initCmd = buildEnvironmentInitScript(picked);
+                                    void handleNewTerminalTab(sess.sessionId, initCmd, picked.name);
+                                  }}
+                                >
+                                  <option value="">+ Env...</option>
+                                  {envs.map((en) => (
+                                    <option key={en.id} value={en.id}>
+                                      {en.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              );
+                            })()}
                           </div>
 
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                            <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-                              Ctrl+Shift+F : rechercher
-                            </span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              style={{ height: 24, padding: '0 7px', fontSize: 11 }}
+                              onClick={() => setMacroDrawerOpen(true)}
+                              title="Macros & Raccourcis (Ctrl+Shift+M)"
+                            >
+                              <Zap size={11} color="var(--warn)" /> Macros
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              style={{ width: 24, height: 24 }}
+                              title="Configurer les environnements de ce serveur"
+                              onClick={() => {
+                                const prof = profiles.find((p) => p.id === sess.profileId);
+                                if (prof) {
+                                  setEditingProfile(prof);
+                                  setProfileModalTab('environments');
+                                  setProfileModalOpen(true);
+                                }
+                              }}
+                            >
+                              <Layers size={13} />
+                            </button>
                           </div>
                         </div>
 
@@ -1163,6 +1361,7 @@ export const App: React.FC = () => {
       <ProfileModal
         open={profileModalOpen}
         editing={editingProfile}
+        initialTab={profileModalTab}
         onClose={() => setProfileModalOpen(false)}
         onSaved={(saved) => {
           setProfiles((prev) => {
@@ -1171,6 +1370,63 @@ export const App: React.FC = () => {
           });
           notify(`Profil enregistré : ${saved.name}`, 'ok');
         }}
+      />
+
+      <MacroDrawer
+        open={macroDrawerOpen}
+        macros={macros}
+        profiles={profiles}
+        activeProfileId={activeSession?.profileId ?? null}
+        hasActiveSession={activeSession !== null}
+        onClose={() => setMacroDrawerOpen(false)}
+        onRunMacro={(m, forceInsert) => handleRunMacro(m, forceInsert)}
+        onCreateMacro={() => {
+          setMacroDrawerOpen(false);
+          setEditingMacro(null);
+          setMacroModalOpen(true);
+        }}
+        onEditMacro={(m) => {
+          setMacroDrawerOpen(false);
+          setEditingMacro(m);
+          setMacroModalOpen(true);
+        }}
+        onDeleteMacro={(m) => setDeleteMacroTarget(m)}
+      />
+
+      <MacroModal
+        open={macroModalOpen}
+        editing={editingMacro}
+        profiles={profiles}
+        existingMacros={macros}
+        defaultProfileId={activeSession?.profileId}
+        onClose={() => setMacroModalOpen(false)}
+        onSaved={(saved) => {
+          setMacros((prev) => {
+            const exists = prev.some((m) => m.id === saved.id);
+            return exists ? prev.map((m) => (m.id === saved.id ? saved : m)) : [...prev, saved];
+          });
+          notify(`Macro enregistrée : ${saved.name}`, 'ok');
+        }}
+      />
+
+      <ConfirmDialog
+        open={deleteMacroTarget !== null}
+        danger
+        title="Supprimer la macro"
+        message={
+          deleteMacroTarget
+            ? `Supprimer définitivement la macro "${deleteMacroTarget.name}" ?`
+            : ''
+        }
+        confirmLabel="Supprimer"
+        onConfirm={async () => {
+          if (!deleteMacroTarget) return;
+          await window.termind.deleteMacro(deleteMacroTarget.id);
+          setMacros((prev) => prev.filter((m) => m.id !== deleteMacroTarget.id));
+          notify(`Macro supprimée : ${deleteMacroTarget.name}`, 'info');
+          setDeleteMacroTarget(null);
+        }}
+        onCancel={() => setDeleteMacroTarget(null)}
       />
 
       <AgentModal
