@@ -15,6 +15,7 @@ import {
   Settings2,
   ShieldAlert,
   Sparkles,
+  Square,
   Trash2,
   X,
   XCircle,
@@ -48,6 +49,7 @@ interface AiCopilotPanelProps {
   onOpenSettings: () => void;
   onSendPrompt: (prompt: string) => void;
   onRetry: () => void;
+  onAbortRun: (runId: string) => void;
   onResolveApproval: (
     runId: string,
     toolCallId: string,
@@ -271,6 +273,7 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
   onOpenSettings,
   onSendPrompt,
   onRetry,
+  onAbortRun,
   onResolveApproval,
   onClearHistory,
   onOpenLogs,
@@ -680,19 +683,32 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
             }
           }}
         />
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+          <span style={{ fontSize: 11, color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            {isRunning && <Loader2 size={11} className="spin" color="var(--ai-accent)" />}
             {isRunning ? 'Exécution de l’agent IA...' : 'Ctrl+Shift+A pour masquer'}
           </span>
-          <button
-            type="button"
-            className="btn btn-sm btn-ai"
-            disabled={!input.trim() || isRunning}
-            onClick={submit}
-          >
-            {isRunning ? <Loader2 size={13} className="spin" /> : <Send size={13} />}
-            Envoyer
-          </button>
+          {isRunning && activeRunId ? (
+            <button
+              type="button"
+              className="btn btn-sm btn-danger"
+              onClick={() => onAbortRun(activeRunId)}
+              title="Interrompre immédiatement la requête IA en cours"
+            >
+              <Square size={11} fill="currentColor" />
+              Arrêter
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-sm btn-ai"
+              disabled={!input.trim()}
+              onClick={submit}
+            >
+              <Send size={13} />
+              Envoyer
+            </button>
+          )}
         </div>
       </div>
     </aside>

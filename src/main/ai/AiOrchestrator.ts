@@ -242,6 +242,7 @@ function summarizeToolCall(name: string, args: Record<string, unknown>): string 
 export class AiOrchestrator {
   private liveConversations = new Map<string, StoredAiConversation>();
   private pendingApprovals = new Map<string, PendingApproval>();
+  private activeRuns = new Map<string, AbortController>();
 
   constructor(
     private store: TermindStore,
@@ -331,6 +332,21 @@ export class AiOrchestrator {
     if (pending) {
       this.pendingApprovals.delete(key);
       pending.resolve({ approved, editedCommand });
+    }
+  }
+
+  public abortRun(runId: string): void {
+    const controller = this.activeRuns.get(runId);
+    if (controller && !controller.signal.aborted) {
+      controller.abort();
+    }
+    // Also unblock any tool call waiting for human approval in this run
+    const prefix = `${runId}:`;
+    for (const [key, pending] of this.pendingApprovals.entries()) {
+      if (key.startsWith(prefix)) {
+        this.pendingApprovals.delete(key);
+        pending.resolve({ approved: false });
+      }
     }
   }
 
@@ -515,12 +531,60 @@ export class AiOrchestrator {
       message: { ...assistantMsg },
     });
 
+    const controller = new AbortController();
+    this.activeRuns.set(runId, controller);
+
+    const finalizeAborted = () => {
+      const sInfo = this.sessionManager.getSessionInfo(sessionId);
+      this.logger.log({
+        level: 'info',
+        category: 'ai',
+        source: 'user',
+        sessionId,
+        serverName: sInfo?.profileName,
+        host: sInfo?.host,
+        title: `Exécution IA interrompue (${conv.title})`,
+        message: 'L’utilisateur a interrompu la génération en cours.',
+        meta: { runId, conversationId },
+      });
+      assistantMsg.isStreaming = false;
+      assistantMsg.error = undefined;
+      assistantMsg.content = assistantMsg.content
+        ? `${assistantMsg.content}\n\n_Exécution interrompue par l’utilisateur._`
+        : '_Exécution interrompue par l’utilisateur._';
+      const summary = this.persist(conv);
+      this.emit({
+        sessionId,
+        conversationId,
+        conversationSummary: summary,
+        runId,
+        type: 'message_update',
+        message: { ...assistantMsg },
+      });
+      this.emit({
+        sessionId,
+        conversationId,
+        conversationSummary: summary,
+        runId,
+        type: 'run_complete',
+        message: { ...assistantMsg },
+      });
+    };
+
     try {
       const systemPrompt = this.buildSystemPrompt(sessionId, currentCwd);
       const maxSteps = config.maxSteps || 10;
 
       for (let step = 0; step < maxSteps; step++) {
-        const turn = await this.callProvider(config, systemPrompt, mHistory);
+        if (controller.signal.aborted) {
+          finalizeAborted();
+          return;
+        }
+        const turn = await this.callProvider(config, systemPrompt, mHistory, controller.signal);
+        if (controller.signal.aborted) {
+          finalizeAborted();
+          return;
+        }
 
         if (turn.text) {
           assistantMsg.content = assistantMsg.content
@@ -563,6 +627,10 @@ export class AiOrchestrator {
         });
 
         for (const call of turn.toolCalls) {
+          if (controller.signal.aborted) {
+            finalizeAborted();
+            return;
+          }
           const classification = classifyAiTool(call.name, call.args);
           const needsApproval = requiresUserApproval(config.autonomyMode, classification.level);
 
@@ -618,7 +686,9 @@ export class AiOrchestrator {
 
             if (!decision.approved) {
               record.status = 'rejected';
-              record.output = 'Action refusée par l’utilisateur.';
+              record.output = controller.signal.aborted
+                ? 'Interrompu par l’utilisateur.'
+                : 'Action refusée par l’utilisateur.';
               this.logger.log({
                 level: 'security',
                 category: 'ai',
@@ -645,6 +715,10 @@ export class AiOrchestrator {
                 toolCall: { ...record },
                 message: { ...assistantMsg },
               });
+              if (controller.signal.aborted) {
+                finalizeAborted();
+                return;
+              }
               continue;
             }
 
@@ -765,6 +839,10 @@ export class AiOrchestrator {
         message: { ...assistantMsg },
       });
     } catch (err) {
+      if (controller.signal.aborted) {
+        finalizeAborted();
+        return;
+      }
       const errMsg = err instanceof Error ? err.message : String(err);
       const sInfo = this.sessionManager.getSessionInfo(sessionId);
       const httpErr = err instanceof ProviderHttpError ? err : null;
@@ -803,6 +881,8 @@ export class AiOrchestrator {
         error: errMsg,
         message: { ...assistantMsg },
       });
+    } finally {
+      this.activeRuns.delete(runId);
     }
   }
 
@@ -916,26 +996,33 @@ export class AiOrchestrator {
   private async callProvider(
     config: AiConfig & { apiKey?: string },
     systemPrompt: string,
-    history: InternalHistoryItem[]
+    history: InternalHistoryItem[],
+    abortSignal?: AbortSignal
   ): Promise<ModelTurnResult> {
     switch (config.provider) {
       case 'openai':
-        return this.callOpenAi(config, systemPrompt, history);
+        return this.callOpenAi(config, systemPrompt, history, abortSignal);
       case 'anthropic':
-        return this.callAnthropic(config, systemPrompt, history);
+        return this.callAnthropic(config, systemPrompt, history, abortSignal);
       case 'gemini':
-        return this.callGemini(config, systemPrompt, history);
+        return this.callGemini(config, systemPrompt, history, abortSignal);
       case 'ollama':
-        return this.callOllama(config, systemPrompt, history);
+        return this.callOllama(config, systemPrompt, history, abortSignal);
       default:
         throw new Error(`Fournisseur IA non supporté : ${config.provider}`);
     }
   }
 
+  private combineSignal(abortSignal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
+    const timeoutSig = AbortSignal.timeout(timeoutMs);
+    return abortSignal ? AbortSignal.any([abortSignal, timeoutSig]) : timeoutSig;
+  }
+
   private async callOpenAi(
     config: AiConfig & { apiKey?: string },
     systemPrompt: string,
-    history: InternalHistoryItem[]
+    history: InternalHistoryItem[],
+    abortSignal?: AbortSignal
   ): Promise<ModelTurnResult> {
     const base = (config.baseUrl || 'https://api.openai.com/v1').replace(/\/$/, '');
     const endpoint = base.endsWith('/chat/completions')
@@ -986,7 +1073,7 @@ export class AiOrchestrator {
           function: { name: t.name, description: t.description, parameters: t.parameters },
         })),
       }),
-      signal: AbortSignal.timeout(60000),
+      signal: this.combineSignal(abortSignal, 60000),
     });
 
     if (!res.ok) {
@@ -1023,7 +1110,8 @@ export class AiOrchestrator {
   private async callAnthropic(
     config: AiConfig & { apiKey?: string },
     systemPrompt: string,
-    history: InternalHistoryItem[]
+    history: InternalHistoryItem[],
+    abortSignal?: AbortSignal
   ): Promise<ModelTurnResult> {
     if (!config.apiKey) throw new Error('Clé API Anthropic manquante (ouvrez les paramètres IA).');
     const base = (config.baseUrl || 'https://api.anthropic.com').replace(/\/$/, '');
@@ -1070,7 +1158,7 @@ export class AiOrchestrator {
           input_schema: t.parameters,
         })),
       }),
-      signal: AbortSignal.timeout(60000),
+      signal: this.combineSignal(abortSignal, 60000),
     });
 
     if (!res.ok) {
@@ -1098,7 +1186,8 @@ export class AiOrchestrator {
   private async callGemini(
     config: AiConfig & { apiKey?: string },
     systemPrompt: string,
-    history: InternalHistoryItem[]
+    history: InternalHistoryItem[],
+    abortSignal?: AbortSignal
   ): Promise<ModelTurnResult> {
     if (!config.apiKey) throw new Error('Clé API Google Gemini manquante (ouvrez les paramètres IA).');
     const base = (config.baseUrl || 'https://generativelanguage.googleapis.com').replace(/\/$/, '');
@@ -1163,7 +1252,7 @@ export class AiOrchestrator {
           },
         ],
       }),
-      signal: AbortSignal.timeout(60000),
+      signal: this.combineSignal(abortSignal, 60000),
     });
 
     if (!res.ok) {
@@ -1208,7 +1297,8 @@ export class AiOrchestrator {
   private async callOllama(
     config: AiConfig,
     systemPrompt: string,
-    history: InternalHistoryItem[]
+    history: InternalHistoryItem[],
+    abortSignal?: AbortSignal
   ): Promise<ModelTurnResult> {
     const base = (config.baseUrl || 'http://localhost:11434').replace(/\/$/, '');
     const messages: unknown[] = [{ role: 'system', content: systemPrompt }];
@@ -1245,7 +1335,7 @@ export class AiOrchestrator {
           function: { name: t.name, description: t.description, parameters: t.parameters },
         })),
       }),
-      signal: AbortSignal.timeout(90000),
+      signal: this.combineSignal(abortSignal, 90000),
     });
 
     if (!res.ok) {

@@ -1997,6 +1997,7 @@ export const App: React.FC = () => {
             onOpenSettings={() => setAiSettingsOpen(true)}
             onSendPrompt={(prompt) => void handleSendAiPrompt(prompt)}
             onRetry={() => void handleRetryAi()}
+            onAbortRun={(runId) => void window.termind.aiAbort(runId)}
             onResolveApproval={(runId, toolCallId, approved, editedCommand) => {
               void window.termind.aiResolveApproval(runId, toolCallId, approved, editedCommand);
             }}
