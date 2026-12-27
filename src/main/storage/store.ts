@@ -17,6 +17,7 @@ import type {
 } from '../../shared/types';
 import {
   deleteSshConfigHost,
+  findDefaultSshKeyPaths,
   readSshConfigState,
   sanitizeSshAlias,
   upsertSshConfigHost,
@@ -274,14 +275,18 @@ export class TermindStore {
     }
 
     const sshState = readSshConfigState();
+    const defaultKeys = findDefaultSshKeyPaths();
+    const defaultKeyPath = defaultKeys[0];
+
     const sshProfiles: ServerProfile[] = sshState.hosts.map((h) => {
       const id = `ssh-config:${h.alias}`;
       const overlay = overlayById.get(id);
       const hasPassword = this.hasSecret(`profile:${id}:password`);
       const hasPassphrase = this.hasSecret(`profile:${id}:passphrase`);
+      const effectiveKey = h.identityFile || overlay?.privateKeyPath || defaultKeyPath;
       const inferredAuth = h.identityFile
         ? 'privateKey'
-        : overlay?.authType || (hasPassword ? 'password' : 'agent');
+        : overlay?.authType || (hasPassword ? 'password' : effectiveKey ? 'privateKey' : 'agent');
 
       return {
         id,
@@ -290,7 +295,7 @@ export class TermindStore {
         port: h.port,
         username: h.user,
         authType: inferredAuth,
-        privateKeyPath: h.identityFile || overlay?.privateKeyPath,
+        privateKeyPath: inferredAuth === 'privateKey' ? effectiveKey : overlay?.privateKeyPath,
         group: h.customGroup || overlay?.group || '~/.ssh/config',
         color: h.customColor || overlay?.color || '#38bdf8',
         telemetryMode: overlay?.telemetryMode || 'auto',

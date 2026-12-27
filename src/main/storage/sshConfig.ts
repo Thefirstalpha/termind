@@ -28,6 +28,23 @@ export function getDefaultSshConfigPath(): string {
   return path.join(os.homedir(), '.ssh', 'config');
 }
 
+export function findDefaultSshKeyPaths(): string[] {
+  const sshDir = path.join(os.homedir(), '.ssh');
+  const candidates = ['id_ed25519', 'id_ecdsa', 'id_rsa', 'id_dsa'];
+  const found: string[] = [];
+  for (const name of candidates) {
+    const full = path.join(sshDir, name);
+    try {
+      if (fs.existsSync(full) && fs.statSync(full).isFile()) {
+        found.push(full);
+      }
+    } catch {
+      // ignore unreadable file
+    }
+  }
+  return found;
+}
+
 export function expandTildePath(rawPath: string): string {
   const cleaned = rawPath.trim().replace(/^["']|["']$/g, '');
   if (cleaned === '~') return os.homedir();

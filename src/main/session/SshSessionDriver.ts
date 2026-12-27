@@ -1,5 +1,6 @@
 import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from 'ssh2';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type {
@@ -16,7 +17,26 @@ import type {
   TelemetryPreference,
 } from '../../shared/types';
 import { AuditLogger, extractErrorDetail } from '../logging/AuditLogger';
+import { expandTildePath, findDefaultSshKeyPaths } from '../storage/sshConfig';
 import type { DriverCallbacks, ExecAuditOptions, ServerSessionDriver } from './types';
+
+async function isSshAgentAvailable(agentPath?: string): Promise<boolean> {
+  if (!agentPath) return false;
+  return new Promise((resolve) => {
+    const sock = net.createConnection(agentPath);
+    let settled = false;
+    const done = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      sock.removeAllListeners();
+      sock.destroy();
+      resolve(ok);
+    };
+    sock.setTimeout(250, () => done(false));
+    sock.once('connect', () => done(true));
+    sock.once('error', () => done(false));
+  });
+}
 import {
   AGENTLESS_PROBE_COMMAND,
   detectCwdFromTerminalChunk,
@@ -76,21 +96,60 @@ export class SshSessionDriver implements ServerSessionDriver {
       keepaliveCountMax: 4,
     };
 
+    const agentPipe =
+      process.platform === 'win32'
+        ? '\\\\.\\pipe\\openssh-ssh-agent'
+        : process.env.SSH_AUTH_SOCK;
+
     if (this.profile.authType === 'password') {
       config.password = this.profile.password || '';
     } else if (this.profile.authType === 'privateKey') {
-      if (!this.profile.privateKeyPath) {
-        throw new Error('Chemin vers la clé privée SSH non renseigné.');
+      const resolvedKeyPath = this.profile.privateKeyPath
+        ? expandTildePath(this.profile.privateKeyPath)
+        : findDefaultSshKeyPaths()[0];
+      if (!resolvedKeyPath) {
+        throw new Error(
+          'Aucune clé privée SSH configurée ou trouvée dans ~/.ssh/ (id_ed25519, id_rsa). Modifiez le profil pour sélectionner une clé ou un mot de passe.'
+        );
       }
-      config.privateKey = fs.readFileSync(this.profile.privateKeyPath);
+      if (!fs.existsSync(resolvedKeyPath)) {
+        throw new Error(`Fichier de clé privée introuvable : ${resolvedKeyPath}`);
+      }
+      config.privateKey = fs.readFileSync(resolvedKeyPath);
       if (this.profile.passphrase) {
         config.passphrase = this.profile.passphrase;
       }
+      if (await isSshAgentAvailable(agentPipe)) {
+        config.agent = agentPipe;
+      }
     } else if (this.profile.authType === 'agent') {
-      config.agent =
-        process.platform === 'win32'
-          ? '\\\\.\\pipe\\openssh-ssh-agent'
-          : process.env.SSH_AUTH_SOCK;
+      const agentOk = await isSshAgentAvailable(agentPipe);
+      if (agentOk && agentPipe) {
+        config.agent = agentPipe;
+      } else {
+        // OpenSSH Agent not running (common on Windows) -> gracefully fall back to default ~/.ssh/id_* keys
+        const fallbackKey = findDefaultSshKeyPaths()[0];
+        if (fallbackKey) {
+          config.privateKey = fs.readFileSync(fallbackKey);
+          if (this.profile.passphrase) {
+            config.passphrase = this.profile.passphrase;
+          }
+          this.logger.log({
+            level: 'info',
+            category: 'ssh',
+            source: 'system',
+            sessionId: this.sessionId,
+            serverName: this.profile.name,
+            host: this.profile.host,
+            title: 'Agent OpenSSH inactif — repli sur clé par défaut',
+            message: `Le service ssh-agent n’est pas actif ; utilisation automatique de la clé ${fallbackKey}.`,
+          });
+        } else {
+          throw new Error(
+            'Agent OpenSSH inactif sur cette machine et aucune clé par défaut (~/.ssh/id_ed25519 ou id_rsa) trouvée. Modifiez le profil pour choisir une clé privée ou un mot de passe (ou démarrez le service Windows "OpenSSH Authentication Agent").'
+          );
+        }
+      }
     }
 
     await new Promise<void>((resolve, reject) => {
@@ -101,7 +160,15 @@ export class SshSessionDriver implements ServerSessionDriver {
       };
       const onError = (err: Error) => {
         cleanup();
-        reject(err);
+        if (/Encrypted private key detected/i.test(err.message)) {
+          reject(
+            new Error(
+              'Clé privée SSH protégée par passphrase. Ouvrez les paramètres de ce serveur (icône crayon) pour renseigner la passphrase (ou démarrez ssh-agent).'
+            )
+          );
+        } else {
+          reject(err);
+        }
       };
       const cleanup = () => {
         this.client.off('ready', onReady);
