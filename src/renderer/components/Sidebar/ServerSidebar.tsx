@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  Columns2,
   CornerDownRight,
   Edit3,
   KeyRound,
@@ -26,8 +27,11 @@ interface ServerSidebarProps {
   activeSessionId: string | null;
   activeMetrics: SystemMetricsSnapshot | null;
   connectingProfileId: string | null;
+  width?: number;
+  onCollapsedChange?: (collapsed: boolean) => void;
   onConnectProfile: (profile: ServerProfile, environmentId?: string) => void;
   onSelectSession: (sessionId: string) => void;
+  onSplitSession: (sessionId: string) => void;
   onNewProfile: () => void;
   onOpenSshConfig: () => void;
   onEditProfile: (profile: ServerProfile, initialTab?: 'connection' | 'environments') => void;
@@ -40,14 +44,21 @@ export const ServerSidebar: React.FC<ServerSidebarProps> = ({
   activeSessionId,
   activeMetrics,
   connectingProfileId,
+  width,
+  onCollapsedChange,
   onConnectProfile,
   onSelectSession,
+  onSplitSession,
   onNewProfile,
   onOpenSshConfig,
   onEditProfile,
   onDeleteProfile,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
+  const toggleCollapsed = (next: boolean) => {
+    setCollapsed(next);
+    onCollapsedChange?.(next);
+  };
   const [query, setQuery] = useState('');
 
   const sessionsByKey = useMemo(() => {
@@ -95,7 +106,7 @@ export const ServerSidebar: React.FC<ServerSidebarProps> = ({
           <button
             type="button"
             className="icon-btn"
-            onClick={() => setCollapsed(false)}
+            onClick={() => toggleCollapsed(false)}
             aria-label="Déplier la barre des serveurs"
             title="Déplier la barre des serveurs"
           >
@@ -150,7 +161,11 @@ export const ServerSidebar: React.FC<ServerSidebarProps> = ({
   }
 
   return (
-    <aside className="sidebar" aria-label="Gestionnaire de connexions SSH">
+    <aside
+      className="sidebar"
+      style={width ? { width } : undefined}
+      aria-label="Gestionnaire de connexions SSH"
+    >
       <div className="sidebar-header">
         <span className="sidebar-title">Serveurs SSH ({profiles.length})</span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
@@ -174,7 +189,7 @@ export const ServerSidebar: React.FC<ServerSidebarProps> = ({
           <button
             type="button"
             className="icon-btn"
-            onClick={() => setCollapsed(true)}
+            onClick={() => toggleCollapsed(true)}
             aria-label="Réduire la barre latérale"
             title="Réduire"
           >
@@ -280,6 +295,17 @@ export const ServerSidebar: React.FC<ServerSidebarProps> = ({
                         className="server-item-actions"
                         onClick={(e) => e.stopPropagation()}
                       >
+                        {anySess && activeSessionId && anySess.sessionId !== activeSessionId && (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="Afficher ce serveur côte à côte en split"
+                            aria-label={`Ouvrir ${p.name} en split`}
+                            onClick={() => onSplitSession(anySess.sessionId)}
+                          >
+                            <Columns2 size={13} color="var(--ok)" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="icon-btn"

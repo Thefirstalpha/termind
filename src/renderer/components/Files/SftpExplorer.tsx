@@ -23,6 +23,7 @@ interface SftpExplorerProps {
   sessionId: string;
   terminalCwd: string;
   syncEnabled: boolean;
+  width?: number;
   onToggleSync: () => void;
   onOpenFile: (entry: SftpEntry) => void;
   onSyncTerminalToDir: (dirPath: string) => void;
@@ -33,6 +34,7 @@ export const SftpExplorer: React.FC<SftpExplorerProps> = ({
   sessionId,
   terminalCwd,
   syncEnabled,
+  width,
   onToggleSync,
   onOpenFile,
   onSyncTerminalToDir,
@@ -168,6 +170,7 @@ export const SftpExplorer: React.FC<SftpExplorerProps> = ({
   return (
     <section
       className={`sftp-pane ${dragOver ? 'drag-over' : ''}`}
+      style={width ? { width } : undefined}
       aria-label="Explorateur de fichiers SFTP"
       onDragOver={(e) => {
         e.preventDefault();

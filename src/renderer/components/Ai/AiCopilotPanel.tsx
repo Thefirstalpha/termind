@@ -33,6 +33,7 @@ interface AiCopilotPanelProps {
   serverName: string;
   currentCwd: string;
   config: AiConfig;
+  width?: number;
   conversations: AiConversationSummary[];
   activeConversationId: string | null;
   runningConversationIds: Record<string, string | null>;
@@ -254,6 +255,7 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
   serverName,
   currentCwd,
   config,
+  width,
   conversations,
   activeConversationId,
   runningConversationIds,
@@ -302,7 +304,11 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
   };
 
   return (
-    <aside className="ai-panel" aria-label="Copilote IA Termind">
+    <aside
+      className="ai-panel"
+      style={width ? { width } : undefined}
+      aria-label="Copilote IA Termind"
+    >
       <div className="ai-header">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, minInlineSize: 0 }}>

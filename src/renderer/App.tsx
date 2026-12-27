@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ArrowLeftRight,
   Bot,
   Box,
+  Columns2,
   Cpu,
   FileCode2,
   FolderTree,
@@ -55,6 +57,7 @@ import { MacroDrawer } from './components/Macros/MacroDrawer';
 import { MacroModal } from './components/Macros/MacroModal';
 import { ProfileModal } from './components/Modals/ProfileModal';
 import { SshConfigModal } from './components/Modals/SshConfigModal';
+import { ResizeHandle } from './components/Common/ResizeHandle';
 import { AgentModal } from './components/Modals/AgentModal';
 import { AiSettingsModal } from './components/Modals/AiSettingsModal';
 import { ConfirmDialog } from './components/Modals/ConfirmDialog';
@@ -109,12 +112,53 @@ const DEFAULT_AI_CONFIG: AiConfig = {
 
 const MAX_HISTORY_POINTS = 60;
 
+function readStoredNumber(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const raw = window.localStorage.getItem(key);
+    const parsed = raw ? Number.parseFloat(raw) : Number.NaN;
+    if (Number.isFinite(parsed)) return Math.max(min, Math.min(max, parsed));
+  } catch {
+    // ignore storage error
+  }
+  return fallback;
+}
+
 export const App: React.FC = () => {
   const [profiles, setProfiles] = useState<ServerProfile[]>([]);
   const [sessions, setSessions] = useState<ActiveSessionInfo[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [sessionStateMap, setSessionStateMap] = useState<Record<string, SessionUiState>>({});
   const [connectingProfileId, setConnectingProfileId] = useState<string | null>(null);
+
+  // Resizable layout widths & cross-server split terminal state
+  const [sidebarWidth, setSidebarWidth] = useState(() =>
+    readStoredNumber('termind:sidebarWidth', 248, 180, 460)
+  );
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sftpWidth, setSftpWidth] = useState(() =>
+    readStoredNumber('termind:sftpWidth', 310, 190, 580)
+  );
+  const [aiWidth, setAiWidth] = useState(() =>
+    readStoredNumber('termind:aiWidth', 390, 280, 820)
+  );
+  const [splitRatio, setSplitRatio] = useState(() =>
+    readStoredNumber('termind:splitRatio', 50, 22, 78)
+  );
+  const [splitPane, setSplitPane] = useState<{ sessionId: string; terminalId: string } | null>(
+    null
+  );
+  const splitStageRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('termind:sidebarWidth', String(Math.round(sidebarWidth)));
+      window.localStorage.setItem('termind:sftpWidth', String(Math.round(sftpWidth)));
+      window.localStorage.setItem('termind:aiWidth', String(Math.round(aiWidth)));
+      window.localStorage.setItem('termind:splitRatio', String(Math.round(splitRatio)));
+    } catch {
+      // ignore
+    }
+  }, [sidebarWidth, sftpWidth, aiWidth, splitRatio]);
 
   const [aiOpen, setAiOpen] = useState(true);
   const [aiConfig, setAiConfig] = useState<AiConfig>(DEFAULT_AI_CONFIG);
@@ -541,6 +585,7 @@ export const App: React.FC = () => {
 
   const handleCloseSession = async (sessionId: string) => {
     await window.termind.disconnectSession(sessionId);
+    setSplitPane((prev) => (prev?.sessionId === sessionId ? null : prev));
     setSessions((prev) => {
       const remaining = prev.filter((s) => s.sessionId !== sessionId);
       if (activeSessionId === sessionId) {
@@ -589,6 +634,9 @@ export const App: React.FC = () => {
   const handleCloseDeckTab = (sessionId: string, tab: DeckTab) => {
     if (tab.kind === 'terminal') {
       void window.termind.closeTerminal(sessionId, tab.id);
+      setSplitPane((prev) =>
+        prev && prev.sessionId === sessionId && prev.terminalId === tab.id ? null : prev
+      );
     }
     updateSessionState(sessionId, (cur) => {
       const remaining = cur.tabs.filter((t) => t.id !== tab.id);
@@ -597,6 +645,89 @@ export const App: React.FC = () => {
       return { ...cur, tabs: remaining, activeTabId: nextActive };
     });
   };
+
+  const handleSplitWithSession = useCallback(
+    async (targetSessionId: string) => {
+      const targetState = sessionStateMap[targetSessionId];
+      if (!targetState) return;
+      const existingTerm =
+        targetState.tabs.find(
+          (t) => t.kind === 'terminal' && t.id === targetState.activeTabId
+        ) || targetState.tabs.find((t) => t.kind === 'terminal');
+
+      let termId = existingTerm?.id;
+      if (!termId) {
+        const opened = await window.termind.openTerminal(targetSessionId, 90, 30);
+        termId = opened.terminalId;
+        updateSessionState(targetSessionId, (cur) => ({
+          ...cur,
+          tabs: [...cur.tabs, { kind: 'terminal', id: termId!, title: 'bash #1' }],
+          activeTabId: cur.activeTabId || termId!,
+        }));
+      }
+
+      setSplitPane({ sessionId: targetSessionId, terminalId: termId });
+      if (activeSessionId) {
+        updateSessionState(activeSessionId, (cur) => ({ ...cur, activeView: 'terminal' }));
+      }
+      setLogsOpen(false);
+    },
+    [sessionStateMap, activeSessionId, updateSessionState]
+  );
+
+  const handleToggleSplit = useCallback(async () => {
+    if (splitPane) {
+      setSplitPane(null);
+      return;
+    }
+    if (!activeSessionId || !activeUi) return;
+
+    // 1. Prefer another connected server's terminal if 2+ servers are connected!
+    const otherSession = sessions.find((s) => s.sessionId !== activeSessionId);
+    if (otherSession) {
+      await handleSplitWithSession(otherSession.sessionId);
+      return;
+    }
+
+    // 2. Otherwise use another terminal tab on the same server if one exists
+    const otherTab = activeUi.tabs.find(
+      (t) => t.kind === 'terminal' && t.id !== activeUi.activeTabId
+    );
+    if (otherTab) {
+      setSplitPane({ sessionId: activeSessionId, terminalId: otherTab.id });
+      return;
+    }
+
+    // 3. Otherwise open a brand-new terminal tab on the current server and put it on the right
+    try {
+      const { terminalId } = await window.termind.openTerminal(activeSessionId, 90, 30);
+      const count = activeUi.tabs.filter((t) => t.kind === 'terminal').length + 1;
+      updateSessionState(activeSessionId, (cur) => ({
+        ...cur,
+        tabs: [...cur.tabs, { kind: 'terminal', id: terminalId, title: `bash #${count}` }],
+      }));
+      setSplitPane({ sessionId: activeSessionId, terminalId });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+    }
+  }, [splitPane, activeSessionId, activeUi, sessions, handleSplitWithSession, updateSessionState, notify]);
+
+  const handleSwapSplit = useCallback(() => {
+    if (!splitPane || !activeSessionId || !activeUi) return;
+    const leftTab = activeUi.tabs.find(
+      (t) => t.kind === 'terminal' && t.id === activeUi.activeTabId
+    );
+    const prevRight = splitPane;
+    setActiveSessionId(prevRight.sessionId);
+    updateSessionState(prevRight.sessionId, (cur) => ({
+      ...cur,
+      activeView: 'terminal',
+      activeTabId: prevRight.terminalId,
+    }));
+    if (leftTab) {
+      setSplitPane({ sessionId: activeSessionId, terminalId: leftTab.id });
+    }
+  }, [splitPane, activeSessionId, activeUi, updateSessionState]);
 
   const handleOpenRemoteFile = async (sessionId: string, entry: SftpEntry) => {
     const existing = sessionStateMap[sessionId]?.tabs.find(
@@ -970,11 +1101,14 @@ export const App: React.FC = () => {
           activeSessionId={activeSessionId}
           activeMetrics={activeSnapshot}
           connectingProfileId={connectingProfileId}
+          width={sidebarWidth}
+          onCollapsedChange={setSidebarCollapsed}
           onConnectProfile={(p, envId) => void handleConnectProfile(p, envId)}
           onSelectSession={(sid) => {
             setLogsOpen(false);
             setActiveSessionId(sid);
           }}
+          onSplitSession={(sid) => void handleSplitWithSession(sid)}
           onNewProfile={() => {
             setEditingProfile(null);
             setProfileModalTab('connection');
@@ -990,6 +1124,15 @@ export const App: React.FC = () => {
           }}
           onDeleteProfile={(p) => setDeleteProfileTarget(p)}
         />
+
+        {!sidebarCollapsed && (
+          <ResizeHandle
+            direction="left"
+            ariaLabel="Redimensionner la barre des serveurs"
+            onDelta={(dx) => setSidebarWidth((w) => Math.max(180, Math.min(460, w + dx)))}
+            onReset={() => setSidebarWidth(248)}
+          />
+        )}
 
         {/* Central Server Cockpit */}
         <main className="workspace-main" style={{ position: 'relative' }}>
@@ -1169,35 +1312,76 @@ export const App: React.FC = () => {
                 )}
               </div>
 
-              {/* Workspace Stage: keep Terminal & SFTP mounted for ALL active sessions so PTYs persist! */}
+              {/* Workspace Stage: keep all TerminalPanes mounted in one unified split stage so PTYs persist even when split across 2 distinct servers! */}
               <div className="workspace-content">
-                {sessions.map((sess) => {
-                  const st = sessionStateMap[sess.sessionId];
-                  if (!st) return null;
-                  const isCurrentSession = sess.sessionId === activeSessionId;
-                  const showTerminalCockpit = isCurrentSession && st.activeView === 'terminal';
+                {(() => {
+                  const showTerminalCockpit = activeUi.activeView === 'terminal';
+                  const validRightSplit =
+                    splitPane &&
+                    !(
+                      splitPane.sessionId === activeSession.sessionId &&
+                      splitPane.terminalId === activeUi.activeTabId
+                    ) &&
+                    Boolean(
+                      sessionStateMap[splitPane.sessionId]?.tabs.some(
+                        (t) => t.kind === 'terminal' && t.id === splitPane.terminalId
+                      )
+                    )
+                      ? splitPane
+                      : null;
+
+                  const allTerminalChoices = sessions.flatMap((s) =>
+                    (sessionStateMap[s.sessionId]?.tabs ?? [])
+                      .filter((t): t is TerminalTabItem => t.kind === 'terminal')
+                      .map((t) => ({
+                        sessionId: s.sessionId,
+                        terminalId: t.id,
+                        serverName: s.environmentName
+                          ? `${s.profileName} · ${s.environmentName}`
+                          : s.profileName,
+                        color: s.color,
+                        title: t.title,
+                      }))
+                  );
+
+                  const activeTabObj = activeUi.tabs.find((t) => t.id === activeUi.activeTabId) ?? null;
 
                   return (
                     <div
-                      key={sess.sessionId}
                       className="cockpit-split"
                       style={{ display: showTerminalCockpit ? 'flex' : 'none' }}
                     >
-                      {st.sftpVisible && (
-                        <SftpExplorer
-                          sessionId={sess.sessionId}
-                          terminalCwd={st.terminalCwd}
-                          syncEnabled={st.sftpSync}
-                          onToggleSync={() =>
-                            updateSessionState(sess.sessionId, (cur) => ({
-                              ...cur,
-                              sftpSync: !cur.sftpSync,
-                            }))
-                          }
-                          onOpenFile={(entry) => void handleOpenRemoteFile(sess.sessionId, entry)}
-                          onSyncTerminalToDir={(dir) => handleSyncTerminalToDir(sess.sessionId, dir)}
-                          onNotify={notify}
-                        />
+                      {activeUi.sftpVisible && (
+                        <>
+                          <SftpExplorer
+                            key={activeSession.sessionId}
+                            sessionId={activeSession.sessionId}
+                            terminalCwd={activeUi.terminalCwd}
+                            syncEnabled={activeUi.sftpSync}
+                            width={sftpWidth}
+                            onToggleSync={() =>
+                              updateSessionState(activeSession.sessionId, (cur) => ({
+                                ...cur,
+                                sftpSync: !cur.sftpSync,
+                              }))
+                            }
+                            onOpenFile={(entry) =>
+                              void handleOpenRemoteFile(activeSession.sessionId, entry)
+                            }
+                            onSyncTerminalToDir={(dir) =>
+                              handleSyncTerminalToDir(activeSession.sessionId, dir)
+                            }
+                            onNotify={notify}
+                          />
+                          <ResizeHandle
+                            direction="left"
+                            ariaLabel="Redimensionner l'explorateur SFTP"
+                            onDelta={(dx) =>
+                              setSftpWidth((w) => Math.max(190, Math.min(580, w + dx)))
+                            }
+                            onReset={() => setSftpWidth(310)}
+                          />
+                        </>
                       )}
 
                       <div className="terminal-deck">
@@ -1205,21 +1389,21 @@ export const App: React.FC = () => {
                           <div style={{ display: 'flex', alignItems: 'center', gap: 5, minInlineSize: 0, flex: 1 }}>
                             <button
                               type="button"
-                              className={`icon-btn ${st.sftpVisible ? 'active' : ''}`}
-                              title={st.sftpVisible ? 'Masquer l’explorateur SFTP' : 'Afficher l’explorateur SFTP'}
+                              className={`icon-btn ${activeUi.sftpVisible ? 'active' : ''}`}
+                              title={activeUi.sftpVisible ? 'Masquer l’explorateur SFTP' : 'Afficher l’explorateur SFTP'}
                               onClick={() =>
-                                updateSessionState(sess.sessionId, (cur) => ({
+                                updateSessionState(activeSession.sessionId, (cur) => ({
                                   ...cur,
                                   sftpVisible: !cur.sftpVisible,
                                 }))
                               }
                             >
-                              {st.sftpVisible ? <PanelLeft size={14} /> : <FolderTree size={14} />}
+                              {activeUi.sftpVisible ? <PanelLeft size={14} /> : <FolderTree size={14} />}
                             </button>
 
                             <div className="subtabs">
-                              {st.tabs.map((tab) => {
-                                const isTabAct = st.activeTabId === tab.id;
+                              {activeUi.tabs.map((tab) => {
+                                const isTabAct = activeUi.activeTabId === tab.id;
                                 return (
                                   <div
                                     key={tab.id}
@@ -1227,14 +1411,14 @@ export const App: React.FC = () => {
                                     role="button"
                                     tabIndex={0}
                                     onClick={() =>
-                                      updateSessionState(sess.sessionId, (cur) => ({
+                                      updateSessionState(activeSession.sessionId, (cur) => ({
                                         ...cur,
                                         activeTabId: tab.id,
                                       }))
                                     }
                                     onKeyDown={(e) => {
                                       if (e.key === 'Enter' || e.key === ' ') {
-                                        updateSessionState(sess.sessionId, (cur) => ({
+                                        updateSessionState(activeSession.sessionId, (cur) => ({
                                           ...cur,
                                           activeTabId: tab.id,
                                         }));
@@ -1256,7 +1440,7 @@ export const App: React.FC = () => {
                                       aria-label={`Fermer ${tab.title}`}
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        handleCloseDeckTab(sess.sessionId, tab);
+                                        handleCloseDeckTab(activeSession.sessionId, tab);
                                       }}
                                     >
                                       <X size={11} />
@@ -1270,13 +1454,13 @@ export const App: React.FC = () => {
                               type="button"
                               className="icon-btn"
                               title="Ouvrir un nouvel onglet terminal SSH"
-                              onClick={() => void handleNewTerminalTab(sess.sessionId)}
+                              onClick={() => void handleNewTerminalTab(activeSession.sessionId)}
                             >
                               <Plus size={14} />
                             </button>
 
                             {(() => {
-                              const prof = profiles.find((p) => p.id === sess.profileId);
+                              const prof = profiles.find((p) => p.id === activeSession.profileId);
                               const envs = prof?.environments ?? [];
                               if (envs.length === 0) return null;
                               return (
@@ -1284,7 +1468,7 @@ export const App: React.FC = () => {
                                   className="input-box"
                                   style={{
                                     width: 'auto',
-                                    maxWidth: 165,
+                                    maxWidth: 155,
                                     height: 24,
                                     fontSize: 11,
                                     padding: '0 6px',
@@ -1295,7 +1479,11 @@ export const App: React.FC = () => {
                                     const picked = envs.find((en) => en.id === e.target.value);
                                     if (!picked) return;
                                     const initCmd = buildEnvironmentInitScript(picked);
-                                    void handleNewTerminalTab(sess.sessionId, initCmd, picked.name);
+                                    void handleNewTerminalTab(
+                                      activeSession.sessionId,
+                                      initCmd,
+                                      picked.name
+                                    );
                                   }}
                                 >
                                   <option value="">+ Env...</option>
@@ -1309,7 +1497,16 @@ export const App: React.FC = () => {
                             })()}
                           </div>
 
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                            <button
+                              type="button"
+                              className={`btn btn-sm ${validRightSplit ? 'btn-primary' : ''}`}
+                              style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                              onClick={() => void handleToggleSplit()}
+                              title="Afficher 2 terminaux côte à côte (même sur 2 serveurs différents)"
+                            >
+                              <Columns2 size={12} /> {validRightSplit ? 'Split actif' : 'Split'}
+                            </button>
                             <button
                               type="button"
                               className="btn btn-sm"
@@ -1325,7 +1522,7 @@ export const App: React.FC = () => {
                               style={{ width: 24, height: 24 }}
                               title="Configurer les environnements de ce serveur"
                               onClick={() => {
-                                const prof = profiles.find((p) => p.id === sess.profileId);
+                                const prof = profiles.find((p) => p.id === activeSession.profileId);
                                 if (prof) {
                                   setEditingProfile(prof);
                                   setProfileModalTab('environments');
@@ -1338,15 +1535,16 @@ export const App: React.FC = () => {
                           </div>
                         </div>
 
-                        <div className="terminal-stage">
-                          {st.tabs.length === 0 ? (
+                        {/* Unified Cross-Server Split Stage */}
+                        <div ref={splitStageRef} className="terminal-split-stage">
+                          {activeUi.tabs.length === 0 && (
                             <div
+                              className="split-pane-shell"
                               style={{
-                                height: '100%',
-                                display: 'flex',
+                                order: 1,
+                                flex: validRightSplit ? `0 0 calc(${splitRatio}% - 3px)` : '1 1 100%',
                                 alignItems: 'center',
                                 justifyContent: 'center',
-                                flexDirection: 'column',
                                 gap: 10,
                                 color: 'var(--text-muted)',
                               }}
@@ -1355,59 +1553,237 @@ export const App: React.FC = () => {
                               <button
                                 type="button"
                                 className="btn btn-primary"
-                                onClick={() => void handleNewTerminalTab(sess.sessionId)}
+                                onClick={() => void handleNewTerminalTab(activeSession.sessionId)}
                               >
                                 <Plus size={14} /> Nouvel onglet terminal
                               </button>
                             </div>
-                          ) : (
-                            st.tabs.map((tab) => {
-                              const isTabVisible = showTerminalCockpit && st.activeTabId === tab.id;
-                              if (tab.kind === 'terminal') {
+                          )}
+
+                          {/* Render ALL open TerminalPanes across ALL connected sessions in one flat stable list */}
+                          {sessions.flatMap((sess) => {
+                            const st = sessionStateMap[sess.sessionId];
+                            if (!st) return [];
+                            return st.tabs
+                              .filter((t): t is TerminalTabItem => t.kind === 'terminal')
+                              .map((tab) => {
+                                const isLeft =
+                                  showTerminalCockpit &&
+                                  sess.sessionId === activeSession.sessionId &&
+                                  activeUi.activeTabId === tab.id;
+                                const isRight =
+                                  showTerminalCockpit &&
+                                  validRightSplit !== null &&
+                                  validRightSplit.sessionId === sess.sessionId &&
+                                  validRightSplit.terminalId === tab.id;
+                                const isVisible = isLeft || isRight;
+
+                                const shellStyle: React.CSSProperties = !isVisible
+                                  ? { display: 'none' }
+                                  : isLeft
+                                    ? {
+                                        order: 1,
+                                        flex: validRightSplit
+                                          ? `0 0 calc(${splitRatio}% - 3px)`
+                                          : '1 1 100%',
+                                      }
+                                    : {
+                                        order: 3,
+                                        flex: '1 1 0%',
+                                        borderLeft: '1px solid var(--border)',
+                                      };
+
                                 return (
-                                  <TerminalPane
-                                    key={tab.id}
-                                    sessionId={sess.sessionId}
-                                    terminalId={tab.id}
-                                    visible={isTabVisible}
-                                    fontSize={st.fontSize}
-                                  />
+                                  <div
+                                    key={`term:${sess.sessionId}:${tab.id}`}
+                                    className="split-pane-shell"
+                                    style={shellStyle}
+                                  >
+                                    {isLeft && validRightSplit && (
+                                      <div className="split-pane-header">
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minInlineSize: 0 }}>
+                                          <span
+                                            className="session-tab-dot"
+                                            style={{ background: sess.color }}
+                                          />
+                                          <span className="trunc" style={{ fontWeight: 600 }}>
+                                            {sess.environmentName
+                                              ? `${sess.profileName} · ${sess.environmentName}`
+                                              : sess.profileName}
+                                          </span>
+                                          <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 10.5 }}>
+                                            ({tab.title})
+                                          </span>
+                                        </div>
+                                        <span className="badge badge-info" style={{ fontSize: 10 }}>
+                                          Gauche
+                                        </span>
+                                      </div>
+                                    )}
+
+                                    {isRight && (
+                                      <div className="split-pane-header">
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minInlineSize: 0, flex: 1 }}>
+                                          <span
+                                            className="session-tab-dot"
+                                            style={{ background: sess.color }}
+                                          />
+                                          <select
+                                            className="input-box"
+                                            style={{
+                                              height: 22,
+                                              fontSize: 11,
+                                              padding: '0 6px',
+                                              maxWidth: 260,
+                                            }}
+                                            aria-label="Choisir le serveur et le terminal du volet droit"
+                                            value={`${sess.sessionId}::${tab.id}`}
+                                            onChange={async (e) => {
+                                              const val = e.target.value;
+                                              if (val.startsWith('NEW::')) {
+                                                const targetSid = val.slice(5);
+                                                const opened = await window.termind.openTerminal(
+                                                  targetSid,
+                                                  90,
+                                                  30
+                                                );
+                                                const tCount =
+                                                  (sessionStateMap[targetSid]?.tabs.filter(
+                                                    (x) => x.kind === 'terminal'
+                                                  ).length ?? 0) + 1;
+                                                updateSessionState(targetSid, (cur) => ({
+                                                  ...cur,
+                                                  tabs: [
+                                                    ...cur.tabs,
+                                                    {
+                                                      kind: 'terminal',
+                                                      id: opened.terminalId,
+                                                      title: `bash #${tCount}`,
+                                                    },
+                                                  ],
+                                                }));
+                                                setSplitPane({
+                                                  sessionId: targetSid,
+                                                  terminalId: opened.terminalId,
+                                                });
+                                              } else {
+                                                const [sid, tid] = val.split('::');
+                                                if (sid && tid) {
+                                                  setSplitPane({ sessionId: sid, terminalId: tid });
+                                                }
+                                              }
+                                            }}
+                                          >
+                                            <optgroup label="Terminaux ouverts (tous serveurs)">
+                                              {allTerminalChoices.map((ch) => (
+                                                <option
+                                                  key={`${ch.sessionId}::${ch.terminalId}`}
+                                                  value={`${ch.sessionId}::${ch.terminalId}`}
+                                                  disabled={
+                                                    ch.sessionId === activeSession.sessionId &&
+                                                    ch.terminalId === activeUi.activeTabId
+                                                  }
+                                                >
+                                                  {ch.serverName} — {ch.title}
+                                                </option>
+                                              ))}
+                                            </optgroup>
+                                            <optgroup label="+ Nouveau terminal sur...">
+                                              {sessions.map((s) => (
+                                                <option key={`NEW::${s.sessionId}`} value={`NEW::${s.sessionId}`}>
+                                                  + Nouveau terminal ({s.profileName})
+                                                </option>
+                                              ))}
+                                            </optgroup>
+                                          </select>
+                                        </div>
+
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+                                          <button
+                                            type="button"
+                                            className="icon-btn"
+                                            style={{ width: 22, height: 22 }}
+                                            title="Permuter gauche / droite"
+                                            onClick={handleSwapSplit}
+                                          >
+                                            <ArrowLeftRight size={12} />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="icon-btn"
+                                            style={{ width: 22, height: 22 }}
+                                            title="Fermer la vue split"
+                                            onClick={() => setSplitPane(null)}
+                                          >
+                                            <X size={12} />
+                                          </button>
+                                        </div>
+                                      </div>
+                                    )}
+
+                                    <div className="split-pane-body">
+                                      <TerminalPane
+                                        sessionId={sess.sessionId}
+                                        terminalId={tab.id}
+                                        visible={isVisible}
+                                        fontSize={st.fontSize}
+                                      />
+                                    </div>
+                                  </div>
                                 );
-                              }
-                              return (
-                                <div
-                                  key={tab.id}
-                                  style={{
-                                    display: isTabVisible ? 'flex' : 'none',
-                                    width: '100%',
-                                    height: '100%',
-                                  }}
-                                >
-                                  <FileEditor
-                                    sessionId={sess.sessionId}
-                                    filePath={tab.filePath}
-                                    initialContent={tab.initialContent}
-                                    onDirtyChange={(dirty) =>
-                                      updateSessionState(sess.sessionId, (cur) => ({
-                                        ...cur,
-                                        tabs: cur.tabs.map((t) =>
-                                          t.id === tab.id && t.kind === 'editor'
-                                            ? { ...t, dirty }
-                                            : t
-                                        ),
-                                      }))
-                                    }
-                                    onNotify={notify}
-                                  />
-                                </div>
-                              );
-                            })
+                              });
+                          })}
+
+                          {/* Render active Editor tab on the left pane (can even be paired with a split terminal on the right!) */}
+                          {showTerminalCockpit && activeTabObj?.kind === 'editor' && (
+                            <div
+                              key={`editor:${activeSession.sessionId}:${activeTabObj.id}`}
+                              className="split-pane-shell"
+                              style={{
+                                order: 1,
+                                flex: validRightSplit
+                                  ? `0 0 calc(${splitRatio}% - 3px)`
+                                  : '1 1 100%',
+                              }}
+                            >
+                              <FileEditor
+                                sessionId={activeSession.sessionId}
+                                filePath={activeTabObj.filePath}
+                                initialContent={activeTabObj.initialContent}
+                                onDirtyChange={(dirty) =>
+                                  updateSessionState(activeSession.sessionId, (cur) => ({
+                                    ...cur,
+                                    tabs: cur.tabs.map((t) =>
+                                      t.id === activeTabObj.id && t.kind === 'editor'
+                                        ? { ...t, dirty }
+                                        : t
+                                    ),
+                                  }))
+                                }
+                                onNotify={notify}
+                              />
+                            </div>
+                          )}
+
+                          {/* Draggable Split Resizer */}
+                          {showTerminalCockpit && validRightSplit && (
+                            <ResizeHandle
+                              direction="left"
+                              style={{ order: 2 }}
+                              ariaLabel="Redimensionner les deux terminaux côte à côte"
+                              onDelta={(dx) => {
+                                const totalW = splitStageRef.current?.clientWidth || 800;
+                                const deltaPct = (dx / Math.max(200, totalW)) * 100;
+                                setSplitRatio((r) => Math.max(22, Math.min(78, r + deltaPct)));
+                              }}
+                              onReset={() => setSplitRatio(50)}
+                            />
                           )}
                         </div>
                       </div>
                     </div>
                   );
-                })}
+                })()}
 
                 {activeUi.activeView === 'dashboard' && (
                   <SystemDashboard
@@ -1451,14 +1827,22 @@ export const App: React.FC = () => {
           )}
         </main>
 
-        {/* Right Dockable AI Copilot Panel */}
+        {/* Right Dockable & Resizable AI Copilot Panel */}
         {aiOpen && activeSession && activeUi && (
-          <AiCopilotPanel
-            sessionId={activeSession.sessionId}
-            serverName={activeSession.profileName}
-            currentCwd={activeUi.terminalCwd}
-            config={aiConfig}
-            conversations={activeAiConversations}
+          <>
+            <ResizeHandle
+              direction="right"
+              ariaLabel="Redimensionner le panneau Copilote IA"
+              onDelta={(dx) => setAiWidth((w) => Math.max(280, Math.min(820, w + dx)))}
+              onReset={() => setAiWidth(390)}
+            />
+            <AiCopilotPanel
+              sessionId={activeSession.sessionId}
+              serverName={activeSession.profileName}
+              currentCwd={activeUi.terminalCwd}
+              config={aiConfig}
+              width={aiWidth}
+              conversations={activeAiConversations}
             activeConversationId={activeConversationId}
             runningConversationIds={aiActiveRunByConv}
             messages={activeAiMessages}
@@ -1509,6 +1893,7 @@ export const App: React.FC = () => {
             }}
             onClose={() => setAiOpen(false)}
           />
+          </>
         )}
       </div>
 
