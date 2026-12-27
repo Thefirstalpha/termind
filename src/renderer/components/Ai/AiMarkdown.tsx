@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import ReactMarkdown from 'react-markdown';
+import React, { useMemo, useRef, useState } from 'react';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Check, Copy, Terminal } from 'lucide-react';
 
@@ -9,6 +9,7 @@ interface AiMarkdownProps {
 }
 
 const SHELL_LANGS = new Set(['bash', 'sh', 'shell', 'zsh', 'console', 'cmd', '']);
+const REMARK_PLUGINS = [remarkGfm];
 
 const CodeBlock: React.FC<{
   language: string;
@@ -58,52 +59,63 @@ const CodeBlock: React.FC<{
   );
 };
 
-export const AiMarkdown: React.FC<AiMarkdownProps> = ({ content, onInsertInTerminal }) => {
+const AiMarkdownInner: React.FC<AiMarkdownProps> = ({ content, onInsertInTerminal }) => {
+  const insertRef = useRef(onInsertInTerminal);
+  insertRef.current = onInsertInTerminal;
+
+  // Keep component identities stable across renders so live metrics ticks never unmount <CodeBlock> and wipe user text selection
+  const components = useMemo<Components>(
+    () => ({
+      pre({ children }) {
+        return <>{children}</>;
+      },
+      code({ className, children, ...rest }) {
+        const match = /language-([\w+-]+)/.exec(className || '');
+        const text = String(children ?? '');
+        const isBlock = Boolean(match) || text.includes('\n');
+        if (isBlock) {
+          return (
+            <CodeBlock
+              language={match?.[1] ?? ''}
+              code={text}
+              onInsertInTerminal={(cmd) => insertRef.current?.(cmd)}
+            />
+          );
+        }
+        return (
+          <code className="md-inline-code" {...rest}>
+            {children}
+          </code>
+        );
+      },
+      table({ children }) {
+        return (
+          <div className="md-table-wrap">
+            <table>{children}</table>
+          </div>
+        );
+      },
+      a({ href, children }) {
+        return (
+          <a href={href} target="_blank" rel="noopener noreferrer">
+            {children}
+          </a>
+        );
+      },
+    }),
+    []
+  );
+
   return (
     <div className="ai-markdown">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={{
-          pre({ children }) {
-            return <>{children}</>;
-          },
-          code({ className, children, ...rest }) {
-            const match = /language-([\w+-]+)/.exec(className || '');
-            const text = String(children ?? '');
-            const isBlock = Boolean(match) || text.includes('\n');
-            if (isBlock) {
-              return (
-                <CodeBlock
-                  language={match?.[1] ?? ''}
-                  code={text}
-                  onInsertInTerminal={onInsertInTerminal}
-                />
-              );
-            }
-            return (
-              <code className="md-inline-code" {...rest}>
-                {children}
-              </code>
-            );
-          },
-          table({ children }) {
-            return (
-              <div className="md-table-wrap">
-                <table>{children}</table>
-              </div>
-            );
-          },
-          a({ href, children }) {
-            return (
-              <a href={href} target="_blank" rel="noopener noreferrer">
-                {children}
-              </a>
-            );
-          },
-        }}
-      >
+      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
         {content}
       </ReactMarkdown>
     </div>
   );
 };
+
+export const AiMarkdown = React.memo(
+  AiMarkdownInner,
+  (prev, next) => prev.content === next.content
+);
