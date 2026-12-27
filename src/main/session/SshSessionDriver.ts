@@ -1,0 +1,946 @@
+import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from 'ssh2';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import type {
+  ActiveTelemetryMode,
+  AgentStatus,
+  CommandExecResult,
+  DockerStatus,
+  ProcessInfo,
+  SecurityAuditSnapshot,
+  ServerProfile,
+  SftpEntry,
+  SystemdService,
+  SystemMetricsSnapshot,
+  TelemetryPreference,
+} from '../../shared/types';
+import { AuditLogger, extractErrorDetail } from '../logging/AuditLogger';
+import type { DriverCallbacks, ExecAuditOptions, ServerSessionDriver } from './types';
+import {
+  AGENTLESS_PROBE_COMMAND,
+  detectCwdFromTerminalChunk,
+  formatPosixPermissions,
+  parseAgentlessProbe,
+  parseDockerPsAndStats,
+  parseProcessList,
+  parseSystemdServices,
+  type TelemetryDeltaState,
+} from './telemetryParsers';
+import {
+  parseSecurityAuditProbe,
+  SECURITY_AUDIT_PROBE_COMMAND,
+} from './securityParsers';
+
+const AGENT_PORT = 47291;
+const AGENTLESS_INTERVAL_MS = 2000;
+const AGENT_INTERVAL_MS = 750;
+
+export class SshSessionDriver implements ServerSessionDriver {
+  public readonly sessionId: string;
+  public readonly isDemo = false;
+  public activeTelemetryMode: ActiveTelemetryMode = 'agentless';
+  public lastSnapshot: SystemMetricsSnapshot | null = null;
+
+  private client = new Client();
+  private sftp: SFTPWrapper | null = null;
+  private terminals = new Map<string, ClientChannel>();
+  private terminalLineBuffers = new Map<string, string>();
+  private terminalSecretMode = new Map<string, boolean>();
+  private preferredMode: TelemetryPreference;
+  private telemetryTimer: NodeJS.Timeout | null = null;
+  private telemetryInFlight = false;
+  private deltaState: TelemetryDeltaState | null = null;
+  private connected = false;
+  private agentVersion: string | undefined;
+  private lastTelemetryErrorAt = 0;
+
+  constructor(
+    sessionId: string,
+    private profile: ServerProfile & { password?: string; passphrase?: string },
+    private callbacks: DriverCallbacks,
+    private agentScriptPath: string,
+    private logger: AuditLogger
+  ) {
+    this.sessionId = sessionId;
+    this.preferredMode = profile.telemetryMode || 'auto';
+  }
+
+  public async connect(): Promise<void> {
+    const config: ConnectConfig = {
+      host: this.profile.host,
+      port: this.profile.port || 22,
+      username: this.profile.username,
+      readyTimeout: 15000,
+      keepaliveInterval: 15000,
+      keepaliveCountMax: 4,
+    };
+
+    if (this.profile.authType === 'password') {
+      config.password = this.profile.password || '';
+    } else if (this.profile.authType === 'privateKey') {
+      if (!this.profile.privateKeyPath) {
+        throw new Error('Chemin vers la clé privée SSH non renseigné.');
+      }
+      config.privateKey = fs.readFileSync(this.profile.privateKeyPath);
+      if (this.profile.passphrase) {
+        config.passphrase = this.profile.passphrase;
+      }
+    } else if (this.profile.authType === 'agent') {
+      config.agent =
+        process.platform === 'win32'
+          ? '\\\\.\\pipe\\openssh-ssh-agent'
+          : process.env.SSH_AUTH_SOCK;
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      const onReady = () => {
+        cleanup();
+        this.connected = true;
+        resolve();
+      };
+      const onError = (err: Error) => {
+        cleanup();
+        reject(err);
+      };
+      const cleanup = () => {
+        this.client.off('ready', onReady);
+        this.client.off('error', onError);
+      };
+      this.client.once('ready', onReady);
+      this.client.once('error', onError);
+      this.client.connect(config);
+    });
+
+    this.client.on('close', () => {
+      if (this.connected) {
+        this.connected = false;
+        this.stopTelemetryLoop();
+        this.callbacks.onStatusChange('disconnected');
+      }
+    });
+
+    this.client.on('error', (err) => {
+      this.logger.log({
+        level: 'error',
+        category: 'ssh',
+        source: 'system',
+        sessionId: this.sessionId,
+        serverName: this.profile.name,
+        host: this.profile.host,
+        title: `Erreur transport SSH (${this.profile.name})`,
+        message: err.message,
+        errorDetail: extractErrorDetail(err),
+      });
+      this.callbacks.onStatusChange('error', err.message);
+    });
+
+    // Determine initial telemetry mode (check agent if auto or agent)
+    await this.evaluateTelemetryMode();
+    this.startTelemetryLoop();
+  }
+
+  public async disconnect(): Promise<void> {
+    this.connected = false;
+    this.stopTelemetryLoop();
+    for (const [, ch] of this.terminals) {
+      try {
+        ch.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.terminals.clear();
+    this.sftp = null;
+    try {
+      this.client.end();
+    } catch {
+      // ignore
+    }
+  }
+
+  // --- Terminals ---
+  public async openTerminal(
+    cols: number,
+    rows: number,
+    initialCommand?: string
+  ): Promise<string> {
+    if (!this.connected) throw new Error('Session SSH non connectée.');
+    const terminalId = crypto.randomUUID();
+
+    const stream = await new Promise<ClientChannel>((resolve, reject) => {
+      this.client.shell(
+        {
+          term: 'xterm-256color',
+          cols: Math.max(20, cols || 80),
+          rows: Math.max(5, rows || 24),
+        },
+        (err, ch) => {
+          if (err) reject(err);
+          else resolve(ch);
+        }
+      );
+    });
+
+    this.terminals.set(terminalId, stream);
+    this.terminalLineBuffers.set(terminalId, '');
+    this.terminalSecretMode.set(terminalId, false);
+
+    stream.on('data', (buf: Buffer) => {
+      const text = buf.toString('utf-8');
+      this.callbacks.onTerminalData(terminalId, text);
+      if (/(password|passphrase|pin|token)\s*:/i.test(text)) {
+        this.terminalSecretMode.set(terminalId, true);
+      }
+      const detectedCwd = detectCwdFromTerminalChunk(text, this.profile.username);
+      if (detectedCwd) {
+        this.callbacks.onTerminalCwd(terminalId, detectedCwd);
+      }
+    });
+
+    stream.stderr?.on('data', (buf: Buffer) => {
+      this.callbacks.onTerminalData(terminalId, buf.toString('utf-8'));
+    });
+
+    stream.on('close', () => {
+      this.terminals.delete(terminalId);
+      this.terminalLineBuffers.delete(terminalId);
+      this.terminalSecretMode.delete(terminalId);
+      this.callbacks.onTerminalExit(terminalId);
+    });
+
+    if (initialCommand) {
+      stream.write(`${initialCommand}\n`);
+      this.logger.log({
+        level: 'info',
+        category: 'command',
+        source: 'user',
+        sessionId: this.sessionId,
+        serverName: this.profile.name,
+        host: this.profile.host,
+        title: `Terminal initial : ${initialCommand}`,
+        message: `Commande lancée à l’ouverture du terminal interactif.`,
+        command: { command: initialCommand, channel: 'pty' },
+      });
+    }
+
+    return terminalId;
+  }
+
+  public writeTerminal(terminalId: string, data: string): void {
+    const ch = this.terminals.get(terminalId);
+    if (!ch) return;
+    ch.write(data);
+
+    // Track typed terminal commands for audit log (never log password prompts!)
+    let buf = this.terminalLineBuffers.get(terminalId) ?? '';
+    for (const char of data) {
+      if (char === '\r' || char === '\n') {
+        const cmd = buf.trim();
+        buf = '';
+        const isSecret = this.terminalSecretMode.get(terminalId) ?? false;
+        this.terminalSecretMode.set(terminalId, false);
+        if (cmd && !isSecret && !cmd.startsWith('\x1b')) {
+          this.logger.log({
+            level: 'info',
+            category: 'command',
+            source: 'user',
+            sessionId: this.sessionId,
+            serverName: this.profile.name,
+            host: this.profile.host,
+            title: `Terminal : ${cmd.slice(0, 90)}`,
+            message: `Commande exécutée dans le terminal interactif.`,
+            command: { command: cmd, channel: 'pty' },
+          });
+        }
+      } else if (char === '\x7f' || char === '\b') {
+        buf = buf.slice(0, -1);
+      } else if (char === '\x03' || char === '\x15') {
+        buf = '';
+      } else if (char >= ' ') {
+        buf += char;
+      }
+    }
+    this.terminalLineBuffers.set(terminalId, buf);
+  }
+
+  public resizeTerminal(terminalId: string, cols: number, rows: number): void {
+    const ch = this.terminals.get(terminalId);
+    if (ch) {
+      try {
+        ch.setWindow(Math.max(5, rows), Math.max(20, cols), 0, 0);
+      } catch {
+        // ignore resize errors on closing channels
+      }
+    }
+  }
+
+  public closeTerminal(terminalId: string): void {
+    const ch = this.terminals.get(terminalId);
+    if (ch) {
+      this.terminals.delete(terminalId);
+      try {
+        ch.end();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  // --- Exec ---
+  public async execCommand(
+    command: string,
+    timeoutMs = 15000,
+    audit?: ExecAuditOptions
+  ): Promise<CommandExecResult> {
+    if (!this.connected) throw new Error('Session SSH non connectée.');
+    const start = Date.now();
+
+    try {
+      const result = await new Promise<CommandExecResult>((resolve, reject) => {
+        let stdout = '';
+        let stderr = '';
+        let settled = false;
+
+        const timer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            resolve({
+              stdout,
+              stderr: stderr + '\n[Termind] Timeout de la commande.',
+              exitCode: 124,
+              durationMs: Date.now() - start,
+            });
+          }
+        }, timeoutMs);
+
+        this.client.exec(command, (err, stream) => {
+          if (err) {
+            clearTimeout(timer);
+            if (!settled) {
+              settled = true;
+              reject(err);
+            }
+            return;
+          }
+          stream.on('data', (chunk: Buffer) => {
+            stdout += chunk.toString('utf-8');
+          });
+          stream.stderr.on('data', (chunk: Buffer) => {
+            stderr += chunk.toString('utf-8');
+          });
+          stream.on('close', (code: number | null) => {
+            clearTimeout(timer);
+            if (!settled) {
+              settled = true;
+              resolve({
+                stdout,
+                stderr,
+                exitCode: typeof code === 'number' ? code : 0,
+                durationMs: Date.now() - start,
+              });
+            }
+          });
+        });
+      });
+
+      if (!audit?.silent) {
+        const failed = result.exitCode !== 0;
+        const label = audit?.label || command.split('\n')[0].slice(0, 90);
+        this.logger.log({
+          level: failed ? 'warn' : 'info',
+          category: audit?.channel === 'security' ? 'security' : audit?.channel === 'admin' ? 'admin' : 'command',
+          source: audit?.source ?? 'system',
+          sessionId: this.sessionId,
+          serverName: this.profile.name,
+          host: this.profile.host,
+          title: `${failed ? 'Échec' : 'Exécution'} : ${label}`,
+          message: failed
+            ? `Commande terminée avec le code ${result.exitCode} en ${result.durationMs}ms.`
+            : `Commande exécutée avec succès en ${result.durationMs}ms.`,
+          command: {
+            command,
+            exitCode: result.exitCode,
+            durationMs: result.durationMs,
+            stdout: result.stdout,
+            stderr: result.stderr,
+            channel: audit?.channel ?? 'exec',
+          },
+        });
+      }
+
+      return result;
+    } catch (err) {
+      if (!audit?.silent) {
+        this.logger.log({
+          level: 'error',
+          category: 'command',
+          source: audit?.source ?? 'system',
+          sessionId: this.sessionId,
+          serverName: this.profile.name,
+          host: this.profile.host,
+          title: `Erreur exec SSH : ${command.split('\n')[0].slice(0, 80)}`,
+          message: err instanceof Error ? err.message : String(err),
+          command: { command, durationMs: Date.now() - start, channel: audit?.channel ?? 'exec' },
+          errorDetail: extractErrorDetail(err),
+        });
+      }
+      throw err;
+    }
+  }
+
+  // --- SFTP ---
+  private async getSftp(): Promise<SFTPWrapper> {
+    if (!this.connected) throw new Error('Session SSH non connectée.');
+    if (this.sftp) return this.sftp;
+    this.sftp = await new Promise<SFTPWrapper>((resolve, reject) => {
+      this.client.sftp((err, sftp) => {
+        if (err) reject(err);
+        else resolve(sftp);
+      });
+    });
+    this.sftp.once('close', () => {
+      this.sftp = null;
+    });
+    return this.sftp;
+  }
+
+  public async sftpList(dirPath: string): Promise<{ path: string; entries: SftpEntry[] }> {
+    const sftp = await this.getSftp();
+    const resolvedPath = await new Promise<string>((resolve) => {
+      const target = dirPath && dirPath !== '~' ? dirPath : '.';
+      sftp.realpath(target, (err, absPath) => {
+        if (err || !absPath) resolve(dirPath || '/');
+        else resolve(absPath);
+      });
+    });
+
+    const list = await new Promise<Array<{ filename: string; longname: string; attrs: { mode: number; size: number; mtime: number; uid: number; gid: number } }>>((resolve, reject) => {
+      sftp.readdir(resolvedPath, (err, items) => {
+        if (err) reject(err);
+        else resolve(items as never);
+      });
+    });
+
+    const entries: SftpEntry[] = list
+      .filter((item) => item.filename !== '.' && item.filename !== '..')
+      .map((item) => {
+        const mode = item.attrs.mode ?? 0;
+        const typeBits = mode & 0o170000;
+        const isDirectory = typeBits === 0o040000 || item.longname?.startsWith('d');
+        const isSymlink = typeBits === 0o120000 || item.longname?.startsWith('l');
+        const longCols = (item.longname || '').trim().split(/\s+/);
+        const owner = longCols[2] || String(item.attrs.uid ?? '');
+        const group = longCols[3] || String(item.attrs.gid ?? '');
+        const fullPath =
+          resolvedPath === '/'
+            ? `/${item.filename}`
+            : `${resolvedPath.replace(/\/$/, '')}/${item.filename}`;
+
+        return {
+          name: item.filename,
+          path: fullPath,
+          isDirectory,
+          isSymlink,
+          size: item.attrs.size ?? 0,
+          mode: mode & 0o7777,
+          permissions: formatPosixPermissions(mode, isDirectory, isSymlink),
+          owner,
+          group,
+          modifiedAt: (item.attrs.mtime ?? 0) * 1000,
+        };
+      })
+      .sort((a, b) => {
+        if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
+        return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+      });
+
+    return { path: resolvedPath, entries };
+  }
+
+  public async sftpReadFile(filePath: string): Promise<{ content: string; size: number; encoding: string }> {
+    const sftp = await this.getSftp();
+    const buf = await new Promise<Buffer>((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      const MAX_BYTES = 2 * 1024 * 1024; // 2 MB editor cap
+      const stream = sftp.createReadStream(filePath);
+      stream.on('data', (chunk: Buffer) => {
+        total += chunk.length;
+        if (total > MAX_BYTES) {
+          stream.destroy();
+          reject(new Error('Fichier trop volumineux pour l’éditeur intégré (> 2 Mo). Utilisez Télécharger.'));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      stream.on('error', reject);
+      stream.on('end', () => resolve(Buffer.concat(chunks)));
+    });
+    return { content: buf.toString('utf-8'), size: buf.length, encoding: 'utf-8' };
+  }
+
+  public async sftpWriteFile(filePath: string, content: string): Promise<void> {
+    const sftp = await this.getSftp();
+    await new Promise<void>((resolve, reject) => {
+      const stream = sftp.createWriteStream(filePath);
+      stream.on('error', reject);
+      stream.on('close', () => resolve());
+      stream.end(Buffer.from(content, 'utf-8'));
+    });
+  }
+
+  public async sftpMkdir(dirPath: string): Promise<void> {
+    const sftp = await this.getSftp();
+    await new Promise<void>((resolve, reject) => {
+      sftp.mkdir(dirPath, (err) => (err ? reject(err) : resolve()));
+    });
+  }
+
+  public async sftpRename(oldPath: string, newPath: string): Promise<void> {
+    const sftp = await this.getSftp();
+    await new Promise<void>((resolve, reject) => {
+      sftp.rename(oldPath, newPath, (err) => (err ? reject(err) : resolve()));
+    });
+  }
+
+  public async sftpDelete(targetPath: string, isDirectory: boolean): Promise<void> {
+    if (isDirectory) {
+      // Use rm -rf via exec for non-empty directories safely quoted
+      const escaped = `'${targetPath.replace(/'/g, "'\\''")}'`;
+      const res = await this.execCommand(`rm -rf -- ${escaped}`);
+      if (res.exitCode !== 0) {
+        throw new Error(res.stderr.trim() || 'Impossible de supprimer le dossier.');
+      }
+      return;
+    }
+    const sftp = await this.getSftp();
+    await new Promise<void>((resolve, reject) => {
+      sftp.unlink(targetPath, (err) => (err ? reject(err) : resolve()));
+    });
+  }
+
+  public async sftpChmod(targetPath: string, mode: string): Promise<void> {
+    const numeric = Number.parseInt(mode, 8);
+    if (Number.isNaN(numeric)) throw new Error(`Permissions octales invalides: ${mode}`);
+    const sftp = await this.getSftp();
+    await new Promise<void>((resolve, reject) => {
+      sftp.chmod(targetPath, numeric, (err) => (err ? reject(err) : resolve()));
+    });
+  }
+
+  public async sftpUploadFile(localPath: string, remotePath: string): Promise<void> {
+    const sftp = await this.getSftp();
+    await new Promise<void>((resolve, reject) => {
+      sftp.fastPut(localPath, remotePath, (err) => (err ? reject(err) : resolve()));
+    });
+  }
+
+  public async sftpDownloadFile(remotePath: string, localPath: string): Promise<void> {
+    const sftp = await this.getSftp();
+    await new Promise<void>((resolve, reject) => {
+      sftp.fastGet(remotePath, localPath, (err) => (err ? reject(err) : resolve()));
+    });
+  }
+
+  // --- Admin views ---
+  public async listProcesses(): Promise<ProcessInfo[]> {
+    const res = await this.execCommand(
+      'ps -eo pid,ppid,user:24,pcpu,pmem,rss,stat,etime,args --sort=-pcpu 2>/dev/null | head -n 160'
+    );
+    return parseProcessList(res.stdout);
+  }
+
+  public async killProcess(pid: number, signal: 'SIGTERM' | 'SIGKILL'): Promise<CommandExecResult> {
+    const sigFlag = signal === 'SIGKILL' ? '-9' : '-15';
+    return this.execCommand(`kill ${sigFlag} ${Math.floor(pid)}`);
+  }
+
+  public async listServices(): Promise<SystemdService[]> {
+    const res = await this.execCommand(
+      'systemctl list-units --type=service --all --no-pager --no-legend --plain 2>/dev/null'
+    );
+    return parseSystemdServices(res.stdout);
+  }
+
+  public async serviceAction(
+    serviceName: string,
+    action: 'start' | 'stop' | 'restart' | 'reload'
+  ): Promise<CommandExecResult> {
+    const safeName = serviceName.replace(/[^a-zA-Z0-9@._:-]/g, '');
+    const res = await this.execCommand(`systemctl ${action} ${safeName}`);
+    if (res.exitCode !== 0 && /permission|access|interactive authentication|polkit/i.test(res.stderr)) {
+      return this.execCommand(`sudo -n systemctl ${action} ${safeName}`);
+    }
+    return res;
+  }
+
+  public async getServiceLogs(serviceName: string, lines = 120): Promise<string> {
+    const safeName = serviceName.replace(/[^a-zA-Z0-9@._:-]/g, '');
+    const count = Math.max(10, Math.min(1000, Math.floor(lines)));
+    const res = await this.execCommand(
+      `journalctl -u ${safeName} -n ${count} --no-pager -o short-iso 2>&1`
+    );
+    return res.stdout || res.stderr || 'Aucun log disponible.';
+  }
+
+  public async getDockerStatus(): Promise<DockerStatus> {
+    const ver = await this.execCommand('docker version --format "{{.Server.Version}}" 2>&1');
+    if (ver.exitCode !== 0) {
+      return {
+        available: false,
+        error: ver.stderr.trim() || ver.stdout.trim() || 'Docker non détecté ou accès refusé.',
+        containers: [],
+      };
+    }
+
+    const psRes = await this.execCommand(
+      `docker ps -a --format "{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.State}}\t{{.Ports}}\t{{.CreatedAt}}" 2>&1`
+    );
+    const statsRes = await this.execCommand(
+      `docker stats --no-stream --format "{{.ID}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}" 2>/dev/null`
+    );
+
+    return {
+      available: true,
+      version: ver.stdout.trim(),
+      containers: parseDockerPsAndStats(psRes.stdout, statsRes.stdout),
+    };
+  }
+
+  public async dockerAction(
+    containerId: string,
+    action: 'start' | 'stop' | 'restart' | 'pause' | 'unpause'
+  ): Promise<CommandExecResult> {
+    const safeId = containerId.replace(/[^a-zA-Z0-9_.-]/g, '');
+    return this.execCommand(`docker ${action} ${safeId}`);
+  }
+
+  public async getDockerLogs(containerId: string, lines = 150): Promise<string> {
+    const safeId = containerId.replace(/[^a-zA-Z0-9_.-]/g, '');
+    const count = Math.max(10, Math.min(1000, Math.floor(lines)));
+    const res = await this.execCommand(
+      `docker logs --tail ${count} --timestamps ${safeId} 2>&1`,
+      15000,
+      { source: 'user', channel: 'admin', label: `docker logs ${safeId}` }
+    );
+    return res.stdout || res.stderr || 'Aucun log conteneur.';
+  }
+
+  public async getSecurityAudit(): Promise<SecurityAuditSnapshot> {
+    const start = Date.now();
+    const res = await this.execCommand(SECURITY_AUDIT_PROBE_COMMAND, 25000, {
+      source: 'user',
+      channel: 'security',
+      label: 'Audit de sécurité Linux complet (ports, pare-feu, sshd, fail2ban, auth, MAJ)',
+    });
+    const audit = parseSecurityAuditProbe(res.stdout, Date.now() - start);
+    this.logger.log({
+      level: audit.score < 65 ? 'warn' : 'security',
+      category: 'security',
+      source: 'system',
+      sessionId: this.sessionId,
+      serverName: this.profile.name,
+      host: this.profile.host,
+      title: `Audit sécurité terminé — Score ${audit.score}/100 (${audit.grade})`,
+      message: `${audit.ports.filter((p) => p.exposed).length} port(s) exposé(s), pare-feu ${audit.firewall.engine} (${audit.firewall.active ? 'actif' : 'inactif'}), ${audit.failedLoginsCount} échec(s) SSH (48h), ${audit.updates.securityCount} MAJ de sécurité.`,
+      meta: {
+        score: audit.score,
+        grade: audit.grade,
+        findingsCount: audit.findings.length,
+        exposedPorts: audit.ports.filter((p) => p.exposed).map((p) => `${p.protocol}/${p.port}`),
+      },
+    });
+    return audit;
+  }
+
+  // --- Dual Telemetry Engine (Agentless SSH <-> Termind Agent via SSH tunnel) ---
+  private async agentHttpGet<T>(httpPath: string, timeoutMs = 2500): Promise<T> {
+    if (!this.connected) throw new Error('Not connected');
+    return new Promise<T>((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          reject(new Error('Agent tunnel timeout'));
+        }
+      }, timeoutMs);
+
+      this.client.forwardOut('127.0.0.1', 0, '127.0.0.1', AGENT_PORT, (err, stream) => {
+        if (err) {
+          clearTimeout(timer);
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
+          return;
+        }
+        let raw = '';
+        stream.on('data', (chunk: Buffer) => {
+          raw += chunk.toString('utf-8');
+        });
+        stream.on('error', (e: Error) => {
+          clearTimeout(timer);
+          if (!settled) {
+            settled = true;
+            reject(e);
+          }
+        });
+        stream.on('close', () => {
+          clearTimeout(timer);
+          if (settled) return;
+          settled = true;
+          const sep = raw.indexOf('\r\n\r\n');
+          if (sep < 0) {
+            reject(new Error('Réponse HTTP invalide de l’agent'));
+            return;
+          }
+          const body = raw.slice(sep + 4);
+          try {
+            resolve(JSON.parse(body) as T);
+          } catch (parseErr) {
+            reject(parseErr);
+          }
+        });
+
+        stream.write(
+          `GET ${httpPath} HTTP/1.1\r\nHost: 127.0.0.1:${AGENT_PORT}\r\nConnection: close\r\n\r\n`
+        );
+      });
+    });
+  }
+
+  private async probeAgentHealth(): Promise<{ running: boolean; version?: string }> {
+    try {
+      const res = await this.agentHttpGet<{ ok: boolean; version?: string }>('/health', 1800);
+      if (res?.ok) {
+        this.agentVersion = res.version;
+        return { running: true, version: res.version };
+      }
+      return { running: false };
+    } catch {
+      return { running: false };
+    }
+  }
+
+  private async evaluateTelemetryMode(): Promise<void> {
+    if (this.preferredMode === 'agentless') {
+      this.setActiveMode('agentless');
+      return;
+    }
+
+    const health = await this.probeAgentHealth();
+    if (health.running) {
+      this.setActiveMode('agent');
+    } else {
+      this.setActiveMode('agentless');
+    }
+  }
+
+  private setActiveMode(mode: ActiveTelemetryMode): void {
+    if (this.activeTelemetryMode !== mode) {
+      this.activeTelemetryMode = mode;
+      this.callbacks.onTelemetryModeChange(mode);
+    }
+  }
+
+  private startTelemetryLoop(): void {
+    this.stopTelemetryLoop();
+    const tick = async () => {
+      if (!this.connected) return;
+      if (!this.telemetryInFlight) {
+        this.telemetryInFlight = true;
+        try {
+          if (this.activeTelemetryMode === 'agent') {
+            try {
+              const snap = await this.agentHttpGet<SystemMetricsSnapshot>('/metrics', 2200);
+              snap.mode = 'agent';
+              this.lastSnapshot = snap;
+              this.callbacks.onMetrics(snap);
+            } catch {
+              // Agent disconnected -> graceful fallback to agentless SSH!
+              this.setActiveMode('agentless');
+            }
+          } else {
+            const res = await this.execCommand(AGENTLESS_PROBE_COMMAND, 5000, { silent: true });
+            if (res.stdout) {
+              const { snapshot, nextState } = parseAgentlessProbe(
+                res.stdout,
+                this.deltaState,
+                AGENTLESS_INTERVAL_MS
+              );
+              this.deltaState = nextState;
+              this.lastSnapshot = snapshot;
+              this.callbacks.onMetrics(snapshot);
+            }
+          }
+        } catch (err) {
+          const now = Date.now();
+          if (now - this.lastTelemetryErrorAt > 30000) {
+            this.lastTelemetryErrorAt = now;
+            this.logger.log({
+              level: 'warn',
+              category: 'telemetry',
+              source: 'system',
+              sessionId: this.sessionId,
+              serverName: this.profile.name,
+              host: this.profile.host,
+              title: 'Erreur de sonde télémétrie',
+              message: err instanceof Error ? err.message : String(err),
+              errorDetail: extractErrorDetail(err),
+            });
+          }
+        } finally {
+          this.telemetryInFlight = false;
+        }
+      }
+      if (this.connected) {
+        const delay = this.activeTelemetryMode === 'agent' ? AGENT_INTERVAL_MS : AGENTLESS_INTERVAL_MS;
+        this.telemetryTimer = setTimeout(tick, delay);
+      }
+    };
+    void tick();
+  }
+
+  private stopTelemetryLoop(): void {
+    if (this.telemetryTimer) {
+      clearTimeout(this.telemetryTimer);
+      this.telemetryTimer = null;
+    }
+  }
+
+  public async getAgentStatus(): Promise<AgentStatus> {
+    const health = await this.probeAgentHealth();
+    const checkFile = await this.execCommand(
+      'test -f "$HOME/.local/share/termind-agent/termind-agent.py" && echo YES || echo NO'
+    );
+    const installed = checkFile.stdout.trim() === 'YES' || health.running;
+
+    return {
+      installed,
+      running: health.running,
+      version: health.version || this.agentVersion,
+      activeMode: this.activeTelemetryMode,
+      preferredMode: this.preferredMode,
+      port: AGENT_PORT,
+      details: health.running
+        ? `Tunnel SSH actif vers 127.0.0.1:${AGENT_PORT} (échantillonnage 500ms)`
+        : 'Collecte sans agent par sondes /proc SSH (2s)',
+    };
+  }
+
+  public async setTelemetryMode(mode: TelemetryPreference): Promise<AgentStatus> {
+    this.preferredMode = mode;
+    await this.evaluateTelemetryMode();
+    this.startTelemetryLoop();
+    return this.getAgentStatus();
+  }
+
+  public async installAgent(): Promise<{ ok: boolean; log: string; status: AgentStatus }> {
+    const logs: string[] = [];
+    try {
+      const pyCheck = await this.execCommand('command -v python3');
+      if (pyCheck.exitCode !== 0) {
+        const status = await this.getAgentStatus();
+        return {
+          ok: false,
+          log: 'Python 3 est requis sur le serveur cible pour exécuter termind-agent.',
+          status,
+        };
+      }
+      logs.push(`Python détecté : ${pyCheck.stdout.trim()}`);
+
+      const homeRes = await this.execCommand('printf "%s" "$HOME"');
+      const homeDir = homeRes.stdout.trim() || '/root';
+      const remoteDir = `${homeDir}/.local/share/termind-agent`;
+      const remoteScript = `${remoteDir}/termind-agent.py`;
+
+      await this.execCommand(`mkdir -p "${remoteDir}"`);
+      const scriptContent = fs.readFileSync(this.agentScriptPath, 'utf-8');
+      await this.sftpWriteFile(remoteScript, scriptContent);
+      await this.execCommand(`chmod +x "${remoteScript}"`);
+      logs.push(`Agent déployé dans ${remoteScript}`);
+
+      // Stop any existing instance
+      await this.execCommand('pkill -f "termind-agent.py" 2>/dev/null || true');
+
+      // Try systemd --user first, fallback to nohup background daemon
+      const unitInstall = await this.execCommand(`
+mkdir -p "$HOME/.config/systemd/user"
+cat > "$HOME/.config/systemd/user/termind-agent.service" <<'EOF'
+[Unit]
+Description=Termind Lightweight Linux Telemetry Agent
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/env python3 ${remoteScript}
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+EOF
+systemctl --user daemon-reload && systemctl --user enable --now termind-agent.service
+`);
+
+      if (unitInstall.exitCode === 0) {
+        logs.push('Service systemd utilisateur (termind-agent.service) activé et démarré.');
+      } else {
+        logs.push('systemd --user indisponible, démarrage en démon arrière-plan (nohup)...');
+        await this.execCommand(
+          `nohup python3 "${remoteScript}" > "${remoteDir}/agent.log" 2>&1 < /dev/null &`
+        );
+      }
+
+      // Wait briefly and verify /health via SSH tunnel
+      await new Promise((r) => setTimeout(r, 900));
+      const health = await this.probeAgentHealth();
+      if (health.running) {
+        this.preferredMode = 'agent';
+        this.setActiveMode('agent');
+        this.startTelemetryLoop();
+        logs.push(`Agent opérationnel (v${health.version}) — bascule automatique en mode haute précision !`);
+        return { ok: true, log: logs.join('\n'), status: await this.getAgentStatus() };
+      }
+
+      const tailLog = await this.execCommand(`tail -n 20 "${remoteDir}/agent.log" 2>/dev/null || true`);
+      logs.push('L’agent ne répond pas encore sur 127.0.0.1:47291.');
+      if (tailLog.stdout.trim()) logs.push(tailLog.stdout.trim());
+      return { ok: false, log: logs.join('\n'), status: await this.getAgentStatus() };
+    } catch (err) {
+      logs.push(`Erreur : ${err instanceof Error ? err.message : String(err)}`);
+      return { ok: false, log: logs.join('\n'), status: await this.getAgentStatus() };
+    }
+  }
+
+  public async uninstallAgent(): Promise<{ ok: boolean; log: string; status: AgentStatus }> {
+    const res = await this.execCommand(`
+systemctl --user disable --now termind-agent.service 2>/dev/null || true
+rm -f "$HOME/.config/systemd/user/termind-agent.service" 2>/dev/null || true
+systemctl --user daemon-reload 2>/dev/null || true
+pkill -f "termind-agent.py" 2>/dev/null || true
+rm -rf "$HOME/.local/share/termind-agent"
+echo "Agent désinstallé."
+`);
+    this.preferredMode = 'agentless';
+    this.setActiveMode('agentless');
+    this.startTelemetryLoop();
+    return {
+      ok: true,
+      log: res.stdout.trim() || 'Agent désinstallé.',
+      status: await this.getAgentStatus(),
+    };
+  }
+}
+
+export function resolveAgentScriptPath(appPath: string): string {
+  const candidates = [
+    path.join(appPath, 'resources', 'agent', 'termind-agent.py'),
+    path.join(process.resourcesPath || '', 'agent', 'termind-agent.py'),
+    path.join(__dirname, '..', '..', 'resources', 'agent', 'termind-agent.py'),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return candidates[0];
+}

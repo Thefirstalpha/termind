@@ -1,0 +1,524 @@
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import fs from 'node:fs';
+import path from 'node:path';
+import type {
+  AiConfigSavePayload,
+  RendererLogPayload,
+  ServerProfileSavePayload,
+  TelemetryPreference,
+} from '../shared/types';
+import { TermindStore } from './storage/store';
+import { AuditLogger, extractErrorDetail } from './logging/AuditLogger';
+import { SessionManager } from './session/SessionManager';
+import { AiOrchestrator } from './ai/AiOrchestrator';
+
+let mainWindow: BrowserWindow | null = null;
+let store: TermindStore;
+let auditLogger: AuditLogger;
+let sessionManager: SessionManager;
+let aiOrchestrator: AiOrchestrator;
+
+function resolveAppIconPath(): string | undefined {
+  const fileName = process.platform === 'win32' ? 'icon.ico' : 'icon.png';
+  const candidates = [
+    path.join(app.getAppPath(), 'resources', 'icons', fileName),
+    path.join(process.resourcesPath || '', 'icons', fileName),
+    path.join(__dirname, '..', 'resources', 'icons', fileName),
+  ];
+  return candidates.find((p) => fs.existsSync(p));
+}
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 1480,
+    height: 920,
+    minWidth: 1080,
+    minHeight: 680,
+    backgroundColor: '#090d14',
+    frame: false,
+    titleBarStyle: 'hidden',
+    title: 'Termind — Linux Server Cockpit',
+    icon: resolveAppIconPath(),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devUrl) {
+    void mainWindow.loadURL(devUrl);
+  } else {
+    void mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+  }
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+function registerIpcHandlers(): void {
+  // Window controls
+  ipcMain.handle('termind:window:minimize', () => mainWindow?.minimize());
+  ipcMain.handle('termind:window:maximize', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMaximized()) mainWindow.unmaximize();
+    else mainWindow.maximize();
+  });
+  ipcMain.handle('termind:window:close', () => mainWindow?.close());
+  ipcMain.handle('termind:window:isMaximized', () => mainWindow?.isMaximized() ?? false);
+
+  // Profiles
+  ipcMain.handle('termind:profiles:list', () => store.listProfiles());
+  ipcMain.handle('termind:profiles:save', (_e, payload: ServerProfileSavePayload) =>
+    store.saveProfile(payload)
+  );
+  ipcMain.handle('termind:profiles:delete', (_e, id: string) => store.deleteProfile(id));
+  ipcMain.handle('termind:profiles:pickKeyFile', async () => {
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      title: 'Sélectionner une clé privée SSH',
+      properties: ['openFile', 'showHiddenFiles'],
+    });
+    return res.canceled ? null : res.filePaths[0] ?? null;
+  });
+
+  // Sessions
+  ipcMain.handle('termind:sessions:connect', (_e, profileId: string) =>
+    sessionManager.connect(profileId)
+  );
+  ipcMain.handle('termind:sessions:disconnect', (_e, sessionId: string) =>
+    sessionManager.disconnect(sessionId)
+  );
+  ipcMain.handle('termind:sessions:list', () => sessionManager.listSessions());
+
+  // Terminals
+  ipcMain.handle(
+    'termind:terminal:open',
+    async (_e, sessionId: string, cols: number, rows: number, initialCommand?: string) => {
+      const terminalId = await sessionManager
+        .getDriver(sessionId)
+        .openTerminal(cols, rows, initialCommand);
+      return { terminalId };
+    }
+  );
+  ipcMain.handle(
+    'termind:terminal:write',
+    (_e, sessionId: string, terminalId: string, data: string) => {
+      sessionManager.getDriver(sessionId).writeTerminal(terminalId, data);
+    }
+  );
+  ipcMain.handle(
+    'termind:terminal:resize',
+    (_e, sessionId: string, terminalId: string, cols: number, rows: number) => {
+      sessionManager.getDriver(sessionId).resizeTerminal(terminalId, cols, rows);
+    }
+  );
+  ipcMain.handle('termind:terminal:close', (_e, sessionId: string, terminalId: string) => {
+    sessionManager.getDriver(sessionId).closeTerminal(terminalId);
+  });
+
+  // SFTP (with full audit & untruncated error logging)
+  const auditSftpOp = async <T>(
+    sessionId: string,
+    title: string,
+    detail: string,
+    fn: () => Promise<T>,
+    logSuccess = true
+  ): Promise<T> => {
+    const info = sessionManager.getSessionInfo(sessionId);
+    try {
+      const result = await fn();
+      if (logSuccess) {
+        auditLogger.log({
+          level: 'info',
+          category: 'sftp',
+          source: 'user',
+          sessionId,
+          serverName: info?.profileName,
+          host: info?.host,
+          title,
+          message: detail,
+        });
+      }
+      return result;
+    } catch (err) {
+      auditLogger.log({
+        level: 'error',
+        category: 'sftp',
+        source: 'user',
+        sessionId,
+        serverName: info?.profileName,
+        host: info?.host,
+        title: `Erreur SFTP — ${title}`,
+        message: `${detail}\n${err instanceof Error ? err.message : String(err)}`,
+        errorDetail: extractErrorDetail(err),
+      });
+      throw err;
+    }
+  };
+
+  ipcMain.handle('termind:sftp:list', (_e, sessionId: string, dirPath: string) =>
+    auditSftpOp(
+      sessionId,
+      `Lister ${dirPath}`,
+      `Lecture SFTP du répertoire ${dirPath}`,
+      () => sessionManager.getDriver(sessionId).sftpList(dirPath),
+      false
+    )
+  );
+  ipcMain.handle('termind:sftp:readFile', (_e, sessionId: string, filePath: string) =>
+    auditSftpOp(
+      sessionId,
+      `Lire ${filePath}`,
+      `Lecture SFTP du fichier ${filePath}`,
+      () => sessionManager.getDriver(sessionId).sftpReadFile(filePath),
+      false
+    )
+  );
+  ipcMain.handle(
+    'termind:sftp:writeFile',
+    (_e, sessionId: string, filePath: string, content: string) =>
+      auditSftpOp(
+        sessionId,
+        `Enregistrer ${filePath}`,
+        `Écriture SFTP de ${Buffer.byteLength(content, 'utf-8')} octets dans ${filePath}`,
+        () => sessionManager.getDriver(sessionId).sftpWriteFile(filePath, content)
+      )
+  );
+  ipcMain.handle('termind:sftp:mkdir', (_e, sessionId: string, dirPath: string) =>
+    auditSftpOp(
+      sessionId,
+      `Créer dossier ${dirPath}`,
+      `Création SFTP du dossier ${dirPath}`,
+      () => sessionManager.getDriver(sessionId).sftpMkdir(dirPath)
+    )
+  );
+  ipcMain.handle(
+    'termind:sftp:rename',
+    (_e, sessionId: string, oldPath: string, newPath: string) =>
+      auditSftpOp(
+        sessionId,
+        `Renommer ${oldPath}`,
+        `Renommage SFTP : ${oldPath} → ${newPath}`,
+        () => sessionManager.getDriver(sessionId).sftpRename(oldPath, newPath)
+      )
+  );
+  ipcMain.handle(
+    'termind:sftp:delete',
+    (_e, sessionId: string, targetPath: string, isDirectory: boolean) =>
+      auditSftpOp(
+        sessionId,
+        `Supprimer ${targetPath}`,
+        `Suppression SFTP (${isDirectory ? 'dossier' : 'fichier'}) : ${targetPath}`,
+        () => sessionManager.getDriver(sessionId).sftpDelete(targetPath, isDirectory)
+      )
+  );
+  ipcMain.handle(
+    'termind:sftp:chmod',
+    (_e, sessionId: string, targetPath: string, mode: string) =>
+      auditSftpOp(
+        sessionId,
+        `chmod ${mode} ${targetPath}`,
+        `Modification des permissions SFTP sur ${targetPath} → ${mode}`,
+        () => sessionManager.getDriver(sessionId).sftpChmod(targetPath, mode)
+      )
+  );
+  ipcMain.handle('termind:sftp:uploadDialog', async (_e, sessionId: string, remoteDir: string) => {
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      title: 'Téléverser des fichiers vers le serveur',
+      properties: ['openFile', 'multiSelections'],
+    });
+    if (res.canceled || res.filePaths.length === 0) return { uploaded: [] };
+    return auditSftpOp(
+      sessionId,
+      `Upload vers ${remoteDir}`,
+      `Téléversement de ${res.filePaths.length} fichier(s) vers ${remoteDir}`,
+      async () => {
+        const driver = sessionManager.getDriver(sessionId);
+        const uploaded: string[] = [];
+        for (const localPath of res.filePaths) {
+          const name = path.basename(localPath);
+          const remotePath = `${remoteDir.replace(/\/$/, '')}/${name}`;
+          await driver.sftpUploadFile(localPath, remotePath);
+          uploaded.push(remotePath);
+        }
+        return { uploaded };
+      }
+    );
+  });
+  ipcMain.handle(
+    'termind:sftp:uploadLocalPaths',
+    async (_e, sessionId: string, localPaths: string[], remoteDir: string) =>
+      auditSftpOp(
+        sessionId,
+        `Drag & Drop vers ${remoteDir}`,
+        `Téléversement de ${localPaths.length} fichier(s) vers ${remoteDir}`,
+        async () => {
+          const driver = sessionManager.getDriver(sessionId);
+          const uploaded: string[] = [];
+          for (const localPath of localPaths) {
+            const name = path.basename(localPath);
+            const remotePath = `${remoteDir.replace(/\/$/, '')}/${name}`;
+            await driver.sftpUploadFile(localPath, remotePath);
+            uploaded.push(remotePath);
+          }
+          return { uploaded };
+        }
+      )
+  );
+  ipcMain.handle(
+    'termind:sftp:downloadDialog',
+    async (_e, sessionId: string, remotePath: string, defaultName: string) => {
+      const res = await dialog.showSaveDialog(mainWindow!, {
+        title: 'Télécharger le fichier depuis le serveur',
+        defaultPath: defaultName,
+      });
+      if (res.canceled || !res.filePath) return { savedPath: null };
+      return auditSftpOp(
+        sessionId,
+        `Télécharger ${remotePath}`,
+        `Téléchargement SFTP : ${remotePath} → ${res.filePath}`,
+        async () => {
+          await sessionManager.getDriver(sessionId).sftpDownloadFile(remotePath, res.filePath!);
+          return { savedPath: res.filePath! };
+        }
+      );
+    }
+  );
+
+  // Admin & Telemetry
+  ipcMain.handle('termind:metrics:snapshot', (_e, sessionId: string) =>
+    sessionManager.getDriver(sessionId).lastSnapshot
+  );
+  ipcMain.handle('termind:admin:processes', (_e, sessionId: string) =>
+    sessionManager.getDriver(sessionId).listProcesses()
+  );
+  ipcMain.handle(
+    'termind:admin:killProcess',
+    (_e, sessionId: string, pid: number, signal: 'SIGTERM' | 'SIGKILL') =>
+      sessionManager.getDriver(sessionId).killProcess(pid, signal)
+  );
+  ipcMain.handle('termind:admin:services', (_e, sessionId: string) =>
+    sessionManager.getDriver(sessionId).listServices()
+  );
+  ipcMain.handle(
+    'termind:admin:serviceAction',
+    (_e, sessionId: string, serviceName: string, action: 'start' | 'stop' | 'restart' | 'reload') =>
+      sessionManager.getDriver(sessionId).serviceAction(serviceName, action)
+  );
+  ipcMain.handle(
+    'termind:admin:serviceLogs',
+    (_e, sessionId: string, serviceName: string, lines?: number) =>
+      sessionManager.getDriver(sessionId).getServiceLogs(serviceName, lines)
+  );
+  ipcMain.handle('termind:admin:dockerStatus', (_e, sessionId: string) =>
+    sessionManager.getDriver(sessionId).getDockerStatus()
+  );
+  ipcMain.handle(
+    'termind:admin:dockerAction',
+    (
+      _e,
+      sessionId: string,
+      containerId: string,
+      action: 'start' | 'stop' | 'restart' | 'pause' | 'unpause'
+    ) => sessionManager.getDriver(sessionId).dockerAction(containerId, action)
+  );
+  ipcMain.handle(
+    'termind:admin:dockerLogs',
+    (_e, sessionId: string, containerId: string, lines?: number) =>
+      sessionManager.getDriver(sessionId).getDockerLogs(containerId, lines)
+  );
+  ipcMain.handle('termind:admin:securityAudit', async (_e, sessionId: string) => {
+    try {
+      return await sessionManager.getDriver(sessionId).getSecurityAudit();
+    } catch (err) {
+      const info = sessionManager.getSessionInfo(sessionId);
+      auditLogger.log({
+        level: 'error',
+        category: 'security',
+        source: 'user',
+        sessionId,
+        serverName: info?.profileName,
+        host: info?.host,
+        title: 'Erreur lors de l’audit de sécurité',
+        message: err instanceof Error ? err.message : String(err),
+        errorDetail: extractErrorDetail(err),
+      });
+      throw err;
+    }
+  });
+
+  // Agent management
+  ipcMain.handle('termind:agent:status', (_e, sessionId: string) =>
+    sessionManager.getDriver(sessionId).getAgentStatus()
+  );
+  ipcMain.handle('termind:agent:setMode', async (_e, sessionId: string, mode: TelemetryPreference) => {
+    const info = sessionManager.getSessionInfo(sessionId);
+    if (info) store.updateProfileTelemetryMode(info.profileId, mode);
+    const st = await sessionManager.getDriver(sessionId).setTelemetryMode(mode);
+    auditLogger.log({
+      level: 'info',
+      category: 'telemetry',
+      source: 'user',
+      sessionId,
+      serverName: info?.profileName,
+      host: info?.host,
+      title: `Mode télémétrie modifié → ${st.activeMode}`,
+      message: `Préférence : ${mode}, mode actif : ${st.activeMode}.`,
+    });
+    return st;
+  });
+  ipcMain.handle('termind:agent:install', async (_e, sessionId: string) => {
+    const info = sessionManager.getSessionInfo(sessionId);
+    const res = await sessionManager.getDriver(sessionId).installAgent();
+    auditLogger.log({
+      level: res.ok ? 'info' : 'error',
+      category: 'telemetry',
+      source: 'user',
+      sessionId,
+      serverName: info?.profileName,
+      host: info?.host,
+      title: res.ok ? 'Agent Termind installé' : 'Échec d’installation de l’agent Termind',
+      message: res.log,
+    });
+    return res;
+  });
+  ipcMain.handle('termind:agent:uninstall', async (_e, sessionId: string) => {
+    const info = sessionManager.getSessionInfo(sessionId);
+    const res = await sessionManager.getDriver(sessionId).uninstallAgent();
+    auditLogger.log({
+      level: 'info',
+      category: 'telemetry',
+      source: 'user',
+      sessionId,
+      serverName: info?.profileName,
+      host: info?.host,
+      title: 'Agent Termind désinstallé',
+      message: res.log,
+    });
+    return res;
+  });
+
+  // AI Copilot
+  ipcMain.handle('termind:ai:getConfig', () => store.getAiConfig());
+  ipcMain.handle('termind:ai:saveConfig', (_e, payload: AiConfigSavePayload) => {
+    const saved = store.saveAiConfig(payload);
+    auditLogger.log({
+      level: 'info',
+      category: 'ai',
+      source: 'user',
+      title: `Configuration IA enregistrée (${saved.provider} / ${saved.model})`,
+      message: `Endpoint : ${saved.baseUrl} | Mode autonomie : ${saved.autonomyMode}`,
+    });
+    return saved;
+  });
+  ipcMain.handle('termind:ai:listOllamaModels', (_e, baseUrl: string) =>
+    aiOrchestrator.listOllamaModels(baseUrl)
+  );
+  ipcMain.handle('termind:ai:sendPrompt', (_e, sessionId: string, prompt: string, currentCwd?: string) =>
+    aiOrchestrator.sendPrompt(sessionId, prompt, currentCwd)
+  );
+  ipcMain.handle(
+    'termind:ai:resolveApproval',
+    (_e, runId: string, toolCallId: string, approved: boolean, editedCommand?: string) =>
+      aiOrchestrator.resolveApproval(runId, toolCallId, approved, editedCommand)
+  );
+  ipcMain.handle('termind:ai:clearHistory', (_e, sessionId: string) =>
+    aiOrchestrator.clearHistory(sessionId)
+  );
+  ipcMain.handle('termind:ai:getHistory', (_e, sessionId: string) =>
+    aiOrchestrator.getHistory(sessionId)
+  );
+
+  // Logs & Audit
+  ipcMain.handle('termind:logs:list', () => auditLogger.list());
+  ipcMain.handle('termind:logs:clear', () => auditLogger.clearMemory());
+  ipcMain.handle('termind:logs:getDir', () => auditLogger.getLogsDir());
+  ipcMain.handle('termind:logs:openFolder', async () => {
+    const dir = auditLogger.getLogsDir();
+    await shell.openPath(dir);
+    return dir;
+  });
+  ipcMain.handle(
+    'termind:logs:export',
+    async (_e, format: 'jsonl' | 'text', sessionId?: string) => {
+      const ext = format === 'jsonl' ? 'jsonl' : 'log';
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const res = await dialog.showSaveDialog(mainWindow!, {
+        title: 'Exporter les journaux d’audit Termind',
+        defaultPath: `termind-audit-${stamp}.${ext}`,
+        filters: [
+          { name: format === 'jsonl' ? 'JSON Lines (*.jsonl)' : 'Journal texte (*.log)', extensions: [ext] },
+        ],
+      });
+      if (res.canceled || !res.filePath) return { savedPath: null, count: 0 };
+      const { content, count } = auditLogger.formatEntries(format, sessionId);
+      fs.writeFileSync(res.filePath, content, 'utf-8');
+      return { savedPath: res.filePath, count };
+    }
+  );
+  ipcMain.handle('termind:logs:add', (_e, payload: RendererLogPayload) =>
+    auditLogger.log({
+      ...payload,
+      source: payload.source ?? 'user',
+    })
+  );
+}
+
+app.whenReady().then(() => {
+  store = new TermindStore();
+  auditLogger = new AuditLogger(() => mainWindow);
+  sessionManager = new SessionManager(store, () => mainWindow, app.getAppPath(), auditLogger);
+  aiOrchestrator = new AiOrchestrator(store, sessionManager, () => mainWindow, auditLogger);
+
+  process.on('uncaughtException', (err) => {
+    auditLogger.log({
+      level: 'error',
+      category: 'app',
+      source: 'system',
+      title: `Exception non interceptée (Main) : ${err.name}`,
+      message: err.message,
+      errorDetail: extractErrorDetail(err),
+    });
+  });
+
+  process.on('unhandledRejection', (reason) => {
+    auditLogger.log({
+      level: 'error',
+      category: 'app',
+      source: 'system',
+      title: 'Promesse rejetée non gérée (Main)',
+      message: reason instanceof Error ? reason.message : String(reason),
+      errorDetail: extractErrorDetail(reason),
+    });
+  });
+
+  auditLogger.log({
+    level: 'info',
+    category: 'app',
+    source: 'system',
+    title: 'Démarrage de Termind',
+    message: `Application prête (Electron ${process.versions.electron}, Node ${process.versions.node}). Journaux persistés dans ${auditLogger.getLogsDir()}`,
+  });
+
+  registerIpcHandlers();
+  createWindow();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow();
+    }
+  });
+});
+
+app.on('before-quit', () => {
+  void sessionManager?.disconnectAll();
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});

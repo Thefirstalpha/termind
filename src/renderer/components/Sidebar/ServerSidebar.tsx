@@ -1,0 +1,317 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Edit3,
+  Plus,
+  Search,
+  Server,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import type {
+  ActiveSessionInfo,
+  ServerProfile,
+  SystemMetricsSnapshot,
+} from '../../../shared/types';
+import { formatUptime } from '../../utils/format';
+
+interface ServerSidebarProps {
+  profiles: ServerProfile[];
+  sessions: ActiveSessionInfo[];
+  activeSessionId: string | null;
+  activeMetrics: SystemMetricsSnapshot | null;
+  connectingProfileId: string | null;
+  onConnectProfile: (profile: ServerProfile) => void;
+  onSelectSession: (sessionId: string) => void;
+  onNewProfile: () => void;
+  onEditProfile: (profile: ServerProfile) => void;
+  onDeleteProfile: (profile: ServerProfile) => void;
+}
+
+export const ServerSidebar: React.FC<ServerSidebarProps> = ({
+  profiles,
+  sessions,
+  activeSessionId,
+  activeMetrics,
+  connectingProfileId,
+  onConnectProfile,
+  onSelectSession,
+  onNewProfile,
+  onEditProfile,
+  onDeleteProfile,
+}) => {
+  const [collapsed, setCollapsed] = useState(false);
+  const [query, setQuery] = useState('');
+
+  const sessionByProfileId = useMemo(() => {
+    const map = new Map<string, ActiveSessionInfo>();
+    for (const s of sessions) {
+      map.set(s.profileId, s);
+    }
+    return map;
+  }, [sessions]);
+
+  const grouped = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const filtered = profiles.filter((p) => {
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.host.toLowerCase().includes(q) ||
+        p.group.toLowerCase().includes(q) ||
+        p.username.toLowerCase().includes(q)
+      );
+    });
+
+    const groups = new Map<string, ServerProfile[]>();
+    for (const p of filtered) {
+      const g = p.group || 'Serveurs';
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g)!.push(p);
+    }
+    return [...groups.entries()];
+  }, [profiles, query]);
+
+  if (collapsed) {
+    return (
+      <aside className="sidebar collapsed" aria-label="Liste des serveurs">
+        <div className="sidebar-header" style={{ justifyContent: 'center' }}>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setCollapsed(false)}
+            aria-label="Déplier la barre des serveurs"
+            title="Déplier la barre des serveurs"
+          >
+            <ChevronRight size={15} />
+          </button>
+        </div>
+        <div
+          className="sidebar-list"
+          style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, paddingTop: 10 }}
+        >
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onNewProfile}
+            title="Nouveau serveur SSH"
+            aria-label="Nouveau serveur SSH"
+          >
+            <Plus size={16} />
+          </button>
+          {profiles.map((p) => {
+            const sess = sessionByProfileId.get(p.id);
+            const isActive = sess?.sessionId === activeSessionId;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                className={`icon-btn ${isActive ? 'active' : ''}`}
+                title={`${p.name} (${p.username}@${p.host})`}
+                onClick={() => (sess ? onSelectSession(sess.sessionId) : onConnectProfile(p))}
+                style={{ position: 'relative' }}
+              >
+                <Server size={15} color={p.color} />
+                {sess && (
+                  <span
+                    style={{
+                      position: 'absolute',
+                      bottom: 3,
+                      right: 3,
+                      width: 6,
+                      height: 6,
+                      borderRadius: '50%',
+                      background: 'var(--ok)',
+                    }}
+                  />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </aside>
+    );
+  }
+
+  return (
+    <aside className="sidebar" aria-label="Gestionnaire de connexions SSH">
+      <div className="sidebar-header">
+        <span className="sidebar-title">Serveurs SSH ({profiles.length})</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={onNewProfile}
+            title="Ajouter un serveur SSH"
+          >
+            <Plus size={13} /> Ajouter
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setCollapsed(true)}
+            aria-label="Réduire la barre latérale"
+            title="Réduire"
+          >
+            <ChevronLeft size={14} />
+          </button>
+        </div>
+      </div>
+
+      <div className="sidebar-search">
+        <div style={{ position: 'relative' }}>
+          <Search
+            size={13}
+            style={{
+              position: 'absolute',
+              left: 9,
+              top: '50%',
+              transform: 'translateY(-50%)',
+              color: 'var(--text-muted)',
+              pointerEvents: 'none',
+            }}
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            className="input-box"
+            style={{ paddingLeft: 28 }}
+            placeholder="Filtrer hôte, groupe..."
+            aria-label="Filtrer les serveurs"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+      </div>
+
+      <div className="sidebar-list">
+        {grouped.length === 0 ? (
+          <div style={{ padding: 14, color: 'var(--text-muted)', fontSize: 12, textAlign: 'center' }}>
+            Aucun serveur correspondant.
+          </div>
+        ) : (
+          grouped.map(([groupName, items]) => (
+            <div key={groupName}>
+              <div className="server-group-label">{groupName}</div>
+              {items.map((p) => {
+                const sess = sessionByProfileId.get(p.id);
+                const isActive = sess?.sessionId === activeSessionId;
+                const isConnecting = connectingProfileId === p.id;
+                return (
+                  <div
+                    key={p.id}
+                    className={`server-item ${isActive ? 'active' : ''}`}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => (sess ? onSelectSession(sess.sessionId) : onConnectProfile(p))}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        if (sess) onSelectSession(sess.sessionId);
+                        else onConnectProfile(p);
+                      }
+                    }}
+                  >
+                    <span
+                      className="session-tab-dot"
+                      style={{
+                        background: sess ? 'var(--ok)' : p.color,
+                        boxShadow: sess ? '0 0 8px var(--ok)' : 'none',
+                      }}
+                    />
+                    <div className="server-item-info">
+                      <div className="server-item-name">
+                        <span className="trunc">{p.name}</span>
+                        {p.isDemo && (
+                          <span className="badge badge-info" style={{ fontSize: 9.5, padding: '1px 5px' }}>
+                            <Sparkles size={9} /> Démo
+                          </span>
+                        )}
+                      </div>
+                      <div className="server-item-host trunc">
+                        {isConnecting ? 'Connexion...' : `${p.username}@${p.host}:${p.port}`}
+                      </div>
+                    </div>
+
+                    <div
+                      className="server-item-actions"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="Modifier le profil"
+                        aria-label={`Modifier ${p.name}`}
+                        onClick={() => onEditProfile(p)}
+                      >
+                        <Edit3 size={13} />
+                      </button>
+                      {!p.isDemo && (
+                        <button
+                          type="button"
+                          className="icon-btn danger"
+                          title="Supprimer le profil"
+                          aria-label={`Supprimer ${p.name}`}
+                          onClick={() => onDeleteProfile(p)}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ))
+        )}
+      </div>
+
+      {activeMetrics && (
+        <div className="sidebar-footer">
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              marginBottom: 6,
+            }}
+          >
+            <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)' }}>
+              {activeMetrics.host.hostname}
+            </span>
+            <span className="mono num" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+              up {formatUptime(activeMetrics.host.uptimeSeconds)}
+            </span>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, fontSize: 11 }}>
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 3 }}>
+                <span style={{ color: 'var(--text-muted)' }}>CPU</span>
+                <span className="mono num">{activeMetrics.cpu.totalPercent.toFixed(0)}%</span>
+              </div>
+              <div className="progress-track" style={{ height: 5 }}>
+                <div
+                  className={`progress-fill ${activeMetrics.cpu.totalPercent > 85 ? 'crit' : activeMetrics.cpu.totalPercent > 65 ? 'warn' : 'ok'}`}
+                  style={{ width: `${Math.min(100, activeMetrics.cpu.totalPercent)}%` }}
+                />
+              </div>
+            </div>
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 3 }}>
+                <span style={{ color: 'var(--text-muted)' }}>RAM</span>
+                <span className="mono num">{activeMetrics.memory.usedPercent.toFixed(0)}%</span>
+              </div>
+              <div className="progress-track" style={{ height: 5 }}>
+                <div
+                  className={`progress-fill ${activeMetrics.memory.usedPercent > 88 ? 'crit' : activeMetrics.memory.usedPercent > 72 ? 'warn' : 'ok'}`}
+                  style={{ width: `${Math.min(100, activeMetrics.memory.usedPercent)}%` }}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </aside>
+  );
+};

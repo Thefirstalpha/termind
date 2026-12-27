@@ -1,0 +1,1036 @@
+import crypto from 'node:crypto';
+import type { BrowserWindow } from 'electron';
+import {
+  classifyAiTool,
+  requiresUserApproval,
+} from '../../shared/safety';
+import type {
+  AiConfig,
+  AiMessage,
+  AiRunEvent,
+  AiToolCallRecord,
+} from '../../shared/types';
+import type { TermindStore } from '../storage/store';
+import type { SessionManager } from '../session/SessionManager';
+import { AuditLogger, extractErrorDetail } from '../logging/AuditLogger';
+
+class ProviderHttpError extends Error {
+  public readonly statusCode: number;
+  public readonly rawResponse: string;
+  public readonly endpoint: string;
+
+  constructor(provider: string, statusCode: number, rawResponse: string, endpoint: string) {
+    super(`${provider} HTTP ${statusCode}: ${rawResponse}`);
+    this.name = 'ProviderHttpError';
+    this.statusCode = statusCode;
+    this.rawResponse = rawResponse;
+    this.endpoint = endpoint;
+  }
+}
+
+interface ToolSchema {
+  name: string;
+  description: string;
+  parameters: {
+    type: 'object';
+    properties: Record<string, { type: string; description: string; enum?: string[] }>;
+    required?: string[];
+  };
+}
+
+interface ModelTurnResult {
+  text: string;
+  toolCalls: Array<{
+    id: string;
+    name: string;
+    args: Record<string, unknown>;
+  }>;
+}
+
+interface InternalHistoryItem {
+  role: 'user' | 'assistant' | 'tool';
+  content: string;
+  toolCalls?: Array<{ id: string; name: string; args: Record<string, unknown> }>;
+  toolCallId?: string;
+  toolName?: string;
+}
+
+interface PendingApproval {
+  resolve: (decision: { approved: boolean; editedCommand?: string }) => void;
+}
+
+const TOOL_SCHEMAS: ToolSchema[] = [
+  {
+    name: 'get_system_overview',
+    description: 'Récupère l’état temps réel du serveur Linux (hôte, OS, CPU global et par cœur, RAM, Swap, partitions disques, I/O, réseau, uptime, charge).',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'run_read_command',
+    description: 'Exécute une commande shell Linux en lecture seule pour diagnostiquer le serveur (ex: df -h, ss -tulpn, grep, cat, nginx -t, uptime).',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: 'Commande Linux en lecture seule à exécuter.' },
+      },
+      required: ['command'],
+    },
+  },
+  {
+    name: 'run_command',
+    description: 'Exécute une commande shell Linux pouvant modifier le serveur (installation de paquets, édition système, permissions, etc.).',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: 'Commande shell Linux à exécuter.' },
+        reason: { type: 'string', description: 'Explication courte de ce que fait la commande.' },
+      },
+      required: ['command'],
+    },
+  },
+  {
+    name: 'list_directory',
+    description: 'Liste les fichiers et dossiers d’un répertoire distant via SFTP.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Chemin absolu du répertoire (ex: /etc/nginx).' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'read_file',
+    description: 'Lit le contenu d’un fichier distant via SFTP (fichier de config, script, log).',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Chemin absolu du fichier à lire.' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'write_file',
+    description: 'Écrit ou met à jour le contenu complet d’un fichier sur le serveur via SFTP.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Chemin absolu du fichier cible.' },
+        content: { type: 'string', description: 'Nouveau contenu complet du fichier.' },
+        reason: { type: 'string', description: 'Raison de la modification.' },
+      },
+      required: ['path', 'content'],
+    },
+  },
+  {
+    name: 'list_processes',
+    description: 'Liste les processus actifs triés par consommation CPU (PID, utilisateur, CPU%, RAM%, commande).',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'kill_process',
+    description: 'Envoie un signal SIGTERM ou SIGKILL à un processus identifié par son PID.',
+    parameters: {
+      type: 'object',
+      properties: {
+        pid: { type: 'number', description: 'Identifiant PID du processus.' },
+        signal: { type: 'string', description: 'Signal à envoyer.', enum: ['SIGTERM', 'SIGKILL'] },
+      },
+      required: ['pid'],
+    },
+  },
+  {
+    name: 'list_services',
+    description: 'Liste les services systemd et leur état (active, failed, inactive).',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'get_service_logs',
+    description: 'Lit les derniers journaux journalctl d’un service systemd.',
+    parameters: {
+      type: 'object',
+      properties: {
+        service: { type: 'string', description: 'Nom du service systemd (ex: nginx.service).' },
+        lines: { type: 'number', description: 'Nombre de lignes à récupérer (défaut 80).' },
+      },
+      required: ['service'],
+    },
+  },
+  {
+    name: 'manage_service',
+    description: 'Démarre, arrête, redémarre ou recharge un service systemd.',
+    parameters: {
+      type: 'object',
+      properties: {
+        service: { type: 'string', description: 'Nom du service systemd.' },
+        action: { type: 'string', description: 'Action systemd.', enum: ['start', 'stop', 'restart', 'reload'] },
+      },
+      required: ['service', 'action'],
+    },
+  },
+  {
+    name: 'list_docker_containers',
+    description: 'Liste les conteneurs Docker et leurs statistiques CPU/RAM.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'get_docker_logs',
+    description: 'Récupère les derniers logs d’un conteneur Docker.',
+    parameters: {
+      type: 'object',
+      properties: {
+        container: { type: 'string', description: 'Nom ou ID du conteneur.' },
+        lines: { type: 'number', description: 'Nombre de lignes (défaut 80).' },
+      },
+      required: ['container'],
+    },
+  },
+  {
+    name: 'manage_docker',
+    description: 'Démarre, arrête, redémarre ou met en pause un conteneur Docker.',
+    parameters: {
+      type: 'object',
+      properties: {
+        container: { type: 'string', description: 'Nom ou ID du conteneur.' },
+        action: { type: 'string', description: 'Action Docker.', enum: ['start', 'stop', 'restart', 'pause', 'unpause'] },
+      },
+      required: ['container', 'action'],
+    },
+  },
+  {
+    name: 'get_security_audit',
+    description: 'Lance un audit de sécurité complet du serveur Linux (score, ports ouverts, pare-feu, sshd_config, Fail2ban, tentatives d’intrusion SSH, mises à jour de sécurité).',
+    parameters: { type: 'object', properties: {} },
+  },
+];
+
+function summarizeToolCall(name: string, args: Record<string, unknown>): string {
+  switch (name) {
+    case 'get_system_overview':
+      return 'Inspection CPU / RAM / Disques / Réseau';
+    case 'run_read_command':
+    case 'run_command':
+      return `$ ${String(args.command ?? '')}`;
+    case 'list_directory':
+      return `Lister ${String(args.path ?? '/')}`;
+    case 'read_file':
+      return `Lire ${String(args.path ?? '')}`;
+    case 'write_file':
+      return `Écrire ${String(args.path ?? '')}`;
+    case 'list_processes':
+      return 'Lister les processus actifs';
+    case 'kill_process':
+      return `Envoyer ${String(args.signal || 'SIGTERM')} au PID ${String(args.pid ?? '')}`;
+    case 'list_services':
+      return 'Lister les services systemd';
+    case 'get_service_logs':
+      return `Logs journalctl de ${String(args.service ?? '')}`;
+    case 'manage_service':
+      return `systemctl ${String(args.action ?? '')} ${String(args.service ?? '')}`;
+    case 'list_docker_containers':
+      return 'Lister les conteneurs Docker';
+    case 'get_docker_logs':
+      return `Logs Docker de ${String(args.container ?? '')}`;
+    case 'manage_docker':
+      return `docker ${String(args.action ?? '')} ${String(args.container ?? '')}`;
+    case 'get_security_audit':
+      return 'Audit de sécurité complet du serveur';
+    default:
+      return name;
+  }
+}
+
+export class AiOrchestrator {
+  private uiHistory = new Map<string, AiMessage[]>();
+  private modelHistory = new Map<string, InternalHistoryItem[]>();
+  private pendingApprovals = new Map<string, PendingApproval>();
+
+  constructor(
+    private store: TermindStore,
+    private sessionManager: SessionManager,
+    private getWindow: () => BrowserWindow | null,
+    private logger: AuditLogger
+  ) {}
+
+  private emit(ev: AiRunEvent): void {
+    const win = this.getWindow();
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('termind:ai:event', ev);
+    }
+  }
+
+  public getHistory(sessionId: string): AiMessage[] {
+    return [...(this.uiHistory.get(sessionId) ?? [])];
+  }
+
+  public clearHistory(sessionId: string): void {
+    this.uiHistory.set(sessionId, []);
+    this.modelHistory.set(sessionId, []);
+  }
+
+  public resolveApproval(
+    runId: string,
+    toolCallId: string,
+    approved: boolean,
+    editedCommand?: string
+  ): void {
+    const key = `${runId}:${toolCallId}`;
+    const pending = this.pendingApprovals.get(key);
+    if (pending) {
+      this.pendingApprovals.delete(key);
+      pending.resolve({ approved, editedCommand });
+    }
+  }
+
+  public async listOllamaModels(baseUrl: string): Promise<string[]> {
+    const clean = baseUrl.replace(/\/$/, '') || 'http://localhost:11434';
+    const res = await fetch(`${clean}/api/tags`, { signal: AbortSignal.timeout(4000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = (await res.json()) as { models?: Array<{ name: string }> };
+    return (data.models ?? []).map((m) => m.name);
+  }
+
+  public async sendPrompt(
+    sessionId: string,
+    prompt: string,
+    currentCwd?: string
+  ): Promise<{ runId: string }> {
+    const runId = crypto.randomUUID();
+
+    const userMsg: AiMessage = {
+      id: crypto.randomUUID(),
+      role: 'user',
+      content: prompt,
+      timestamp: Date.now(),
+    };
+    const history = this.uiHistory.get(sessionId) ?? [];
+    history.push(userMsg);
+    this.uiHistory.set(sessionId, history);
+
+    const mHistory = this.modelHistory.get(sessionId) ?? [];
+    mHistory.push({ role: 'user', content: prompt });
+    this.modelHistory.set(sessionId, mHistory);
+
+    const info = this.sessionManager.getSessionInfo(sessionId);
+    this.logger.log({
+      level: 'info',
+      category: 'ai',
+      source: 'user',
+      sessionId,
+      serverName: info?.profileName,
+      host: info?.host,
+      title: `Requête IA : ${prompt.slice(0, 80)}`,
+      message: prompt,
+      meta: { runId, currentCwd },
+    });
+
+    // Run agentic loop asynchronously so IPC returns runId immediately
+    void this.executeAgentLoop(sessionId, runId, currentCwd);
+    return { runId };
+  }
+
+  private buildSystemPrompt(sessionId: string, currentCwd?: string): string {
+    const info = this.sessionManager.getSessionInfo(sessionId);
+    const driver = this.sessionManager.getDriver(sessionId);
+    const snap = driver.lastSnapshot;
+    const contextLines = [
+      `Tu es Termind AI, un administrateur système Linux senior intégré au cockpit Termind.`,
+      `Tu réponds en français (concis, clair, structuré avec du Markdown propre).`,
+      `Tu disposes d'outils réels pour inspecter et piloter le serveur Linux actif.`,
+      `Règles importantes :`,
+      `- Commence toujours par diagnostiquer avec les outils de lecture avant de proposer une action corrective.`,
+      `- Utilise 'run_read_command' pour les diagnostics lecture seule, et 'run_command' (ou les outils dédiés manage_service/manage_docker/write_file/kill_process) pour les modifications.`,
+      `- Ne fabrique jamais de sorties de commande : appelle toujours les outils réels.`,
+      `- Si l'utilisateur refuse une action, respecte son choix et propose une alternative si pertinent.`,
+      ``,
+      `Contexte serveur actif :`,
+      `- Profil : ${info?.profileName ?? 'Inconnu'} (${info?.username}@${info?.host})`,
+      `- Répertoire courant : ${currentCwd || info?.cwd || '/'}`,
+      `- Mode télémétrie : ${info?.telemetryMode ?? 'agentless'}${info?.isDemo ? ' (Serveur de démonstration interactif)' : ''}`,
+    ];
+    if (snap) {
+      contextLines.push(
+        `- Système : ${snap.host.os} (noyau ${snap.host.kernel}, ${snap.host.cpuCount} vCPU)`,
+        `- État instantané : CPU ${snap.cpu.totalPercent}%, RAM ${snap.memory.usedPercent}%, Load ${snap.cpu.loadAvg.join(', ')}`
+      );
+    }
+    return contextLines.join('\n');
+  }
+
+  private async executeAgentLoop(
+    sessionId: string,
+    runId: string,
+    currentCwd?: string
+  ): Promise<void> {
+    const config = this.store.getAiConfigWithSecret();
+    const uiList = this.uiHistory.get(sessionId) ?? [];
+    const mHistory = this.modelHistory.get(sessionId) ?? [];
+
+    const assistantMsg: AiMessage = {
+      id: crypto.randomUUID(),
+      role: 'assistant',
+      content: '',
+      timestamp: Date.now(),
+      toolCalls: [],
+      isStreaming: true,
+    };
+    uiList.push(assistantMsg);
+    this.emit({ sessionId, runId, type: 'message_update', message: { ...assistantMsg } });
+
+    try {
+      const systemPrompt = this.buildSystemPrompt(sessionId, currentCwd);
+      const maxSteps = config.maxSteps || 10;
+
+      for (let step = 0; step < maxSteps; step++) {
+        const turn = await this.callProvider(config, systemPrompt, mHistory);
+
+        if (turn.text) {
+          assistantMsg.content = assistantMsg.content
+            ? `${assistantMsg.content}\n\n${turn.text}`
+            : turn.text;
+        }
+
+        if (turn.toolCalls.length === 0) {
+          mHistory.push({ role: 'assistant', content: turn.text || '' });
+          assistantMsg.isStreaming = false;
+          this.emit({ sessionId, runId, type: 'message_update', message: { ...assistantMsg } });
+          this.emit({ sessionId, runId, type: 'run_complete', message: { ...assistantMsg } });
+          return;
+        }
+
+        mHistory.push({
+          role: 'assistant',
+          content: turn.text || '',
+          toolCalls: turn.toolCalls,
+        });
+
+        for (const call of turn.toolCalls) {
+          const classification = classifyAiTool(call.name, call.args);
+          const needsApproval = requiresUserApproval(config.autonomyMode, classification.level);
+
+          const record: AiToolCallRecord = {
+            id: call.id,
+            name: call.name,
+            args: { ...call.args },
+            riskLevel: classification.level,
+            riskReason: classification.reason,
+            status: needsApproval ? 'pending_approval' : 'running',
+            summary: summarizeToolCall(call.name, call.args),
+          };
+          assistantMsg.toolCalls = [...(assistantMsg.toolCalls ?? []), record];
+          this.emit({ sessionId, runId, type: 'message_update', message: { ...assistantMsg } });
+
+          if (needsApproval) {
+            const sInfo = this.sessionManager.getSessionInfo(sessionId);
+            this.logger.log({
+              level: classification.level === 'critical' ? 'security' : 'warn',
+              category: 'ai',
+              source: 'ai',
+              sessionId,
+              serverName: sInfo?.profileName,
+              host: sInfo?.host,
+              title: `Approbation requise (${classification.level}) : ${record.summary}`,
+              message: `L’agent IA propose l’outil "${call.name}". Raison : ${classification.reason}`,
+              command: {
+                command: String(call.args.command ?? record.summary),
+                riskLevel: classification.level,
+                approved: false,
+                channel: 'ai_tool',
+              },
+              meta: { runId, toolCallId: call.id, toolName: call.name, args: call.args },
+            });
+
+            this.emit({ sessionId, runId, type: 'tool_pending', toolCall: { ...record } });
+            const decision = await new Promise<{ approved: boolean; editedCommand?: string }>((resolve) => {
+              this.pendingApprovals.set(`${runId}:${call.id}`, { resolve });
+            });
+
+            if (!decision.approved) {
+              record.status = 'rejected';
+              record.output = 'Action refusée par l’utilisateur.';
+              this.logger.log({
+                level: 'security',
+                category: 'ai',
+                source: 'user',
+                sessionId,
+                serverName: sInfo?.profileName,
+                host: sInfo?.host,
+                title: `Action IA refusée : ${record.summary}`,
+                message: `L’utilisateur a refusé l’exécution de ${call.name}.`,
+                meta: { runId, toolCallId: call.id, args: call.args },
+              });
+              this.emit({ sessionId, runId, type: 'tool_update', toolCall: { ...record }, message: { ...assistantMsg } });
+              mHistory.push({
+                role: 'tool',
+                toolCallId: call.id,
+                toolName: call.name,
+                content: JSON.stringify({ rejected: true, message: 'L’utilisateur a refusé l’exécution de cette action.' }),
+              });
+              continue;
+            }
+
+            if (decision.editedCommand && (call.name === 'run_command' || call.name === 'run_read_command')) {
+              call.args.command = decision.editedCommand;
+              record.args = { ...call.args };
+              record.summary = summarizeToolCall(call.name, call.args);
+            }
+            this.logger.log({
+              level: 'security',
+              category: 'ai',
+              source: 'user',
+              sessionId,
+              serverName: sInfo?.profileName,
+              host: sInfo?.host,
+              title: `Action IA approuvée : ${record.summary}`,
+              message: `L’utilisateur a approuvé l’exécution de ${call.name}.`,
+              meta: { runId, toolCallId: call.id, args: call.args },
+            });
+            record.status = 'running';
+            this.emit({ sessionId, runId, type: 'tool_update', toolCall: { ...record }, message: { ...assistantMsg } });
+          }
+
+          try {
+            const output = await this.executeTool(sessionId, call.name, call.args);
+            const sInfo = this.sessionManager.getSessionInfo(sessionId);
+            this.logger.log({
+              level: 'info',
+              category: 'ai',
+              source: 'ai',
+              sessionId,
+              serverName: sInfo?.profileName,
+              host: sInfo?.host,
+              title: `Outil IA terminé : ${record.summary}`,
+              message: `Outil "${call.name}" exécuté avec succès (${output.length} caractères de sortie).`,
+              command: {
+                command: String(call.args.command ?? record.summary),
+                stdout: output,
+                exitCode: 0,
+                riskLevel: classification.level,
+                approved: true,
+                channel: 'ai_tool',
+              },
+              meta: { runId, toolCallId: call.id, toolName: call.name, args: call.args },
+            });
+            // Keep full output in AuditLogger & tool card; cap only the LLM prompt window at 24KB
+            const promptOutput = output.length > 24000 ? `${output.slice(0, 24000)}\n...[tronqué pour la fenêtre du modèle ; sortie complète dans Journaux & Audit]` : output;
+            record.status = 'completed';
+            record.output = output;
+            this.emit({ sessionId, runId, type: 'tool_update', toolCall: { ...record }, message: { ...assistantMsg } });
+            mHistory.push({
+              role: 'tool',
+              toolCallId: call.id,
+              toolName: call.name,
+              content: promptOutput,
+            });
+          } catch (toolErr) {
+            const errMsg = toolErr instanceof Error ? toolErr.message : String(toolErr);
+            const sInfo = this.sessionManager.getSessionInfo(sessionId);
+            this.logger.log({
+              level: 'error',
+              category: 'ai',
+              source: 'ai',
+              sessionId,
+              serverName: sInfo?.profileName,
+              host: sInfo?.host,
+              title: `Erreur outil IA : ${record.summary}`,
+              message: errMsg,
+              errorDetail: extractErrorDetail(toolErr),
+              meta: { runId, toolCallId: call.id, toolName: call.name, args: call.args },
+            });
+            record.status = 'error';
+            record.error = errMsg;
+            this.emit({ sessionId, runId, type: 'tool_update', toolCall: { ...record }, message: { ...assistantMsg } });
+            mHistory.push({
+              role: 'tool',
+              toolCallId: call.id,
+              toolName: call.name,
+              content: JSON.stringify({ error: errMsg }),
+            });
+          }
+        }
+      }
+
+      assistantMsg.isStreaming = false;
+      if (!assistantMsg.content) {
+        assistantMsg.content = 'Nombre maximum d’étapes atteint pour cette requête.';
+      }
+      this.emit({ sessionId, runId, type: 'run_complete', message: { ...assistantMsg } });
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const sInfo = this.sessionManager.getSessionInfo(sessionId);
+      const httpErr = err instanceof ProviderHttpError ? err : null;
+      this.logger.log({
+        level: 'error',
+        category: 'ai',
+        source: 'ai',
+        sessionId,
+        serverName: sInfo?.profileName,
+        host: sInfo?.host,
+        title: `Erreur moteur IA (${config.provider} / ${config.model})`,
+        message: errMsg,
+        errorDetail: extractErrorDetail(err, httpErr
+          ? { statusCode: httpErr.statusCode, rawResponse: httpErr.rawResponse }
+          : undefined),
+        meta: {
+          runId,
+          provider: config.provider,
+          model: config.model,
+          baseUrl: config.baseUrl,
+          endpoint: httpErr?.endpoint,
+        },
+      });
+      assistantMsg.isStreaming = false;
+      assistantMsg.error = errMsg;
+      if (!assistantMsg.content) {
+        assistantMsg.content = `Impossible de contacter le moteur IA (${config.provider}) : ${errMsg}`;
+      }
+      this.emit({
+        sessionId,
+        runId,
+        type: 'run_error',
+        error: errMsg,
+        message: { ...assistantMsg },
+      });
+    }
+  }
+
+  private async executeTool(
+    sessionId: string,
+    name: string,
+    args: Record<string, unknown>
+  ): Promise<string> {
+    const driver = this.sessionManager.getDriver(sessionId);
+
+    switch (name) {
+      case 'get_system_overview': {
+        const snap = driver.lastSnapshot;
+        if (!snap) return 'Aucune métrique reçue pour le moment.';
+        return JSON.stringify(snap, null, 2);
+      }
+      case 'run_read_command':
+      case 'run_command': {
+        const cmd = String(args.command ?? '').trim();
+        if (!cmd) throw new Error('Commande vide.');
+        const res = await driver.execCommand(cmd, 25000, {
+          source: 'ai',
+          channel: 'ai_tool',
+          label: `IA $ ${cmd}`,
+        });
+        return [
+          `exitCode: ${res.exitCode} (${res.durationMs}ms)`,
+          res.stdout ? `STDOUT:\n${res.stdout}` : '',
+          res.stderr ? `STDERR:\n${res.stderr}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+      }
+      case 'list_directory': {
+        const res = await driver.sftpList(String(args.path || '/'));
+        return JSON.stringify(
+          {
+            path: res.path,
+            entries: res.entries.slice(0, 120).map((e) => ({
+              name: e.name,
+              type: e.isDirectory ? 'dir' : 'file',
+              size: e.size,
+              permissions: e.permissions,
+              owner: e.owner,
+            })),
+          },
+          null,
+          2
+        );
+      }
+      case 'read_file': {
+        const res = await driver.sftpReadFile(String(args.path || ''));
+        return res.content;
+      }
+      case 'write_file': {
+        const filePath = String(args.path || '');
+        const content = String(args.content ?? '');
+        await driver.sftpWriteFile(filePath, content);
+        return `Fichier ${filePath} enregistré avec succès (${Buffer.byteLength(content, 'utf-8')} octets).`;
+      }
+      case 'list_processes': {
+        const procs = await driver.listProcesses();
+        return JSON.stringify(procs.slice(0, 30), null, 2);
+      }
+      case 'kill_process': {
+        const pid = Number(args.pid);
+        const signal = args.signal === 'SIGKILL' ? 'SIGKILL' : 'SIGTERM';
+        const res = await driver.killProcess(pid, signal);
+        return res.exitCode === 0
+          ? res.stdout || `Signal ${signal} envoyé au PID ${pid}.`
+          : `Erreur (${res.exitCode}): ${res.stderr}`;
+      }
+      case 'list_services': {
+        const services = await driver.listServices();
+        return JSON.stringify(services.slice(0, 60), null, 2);
+      }
+      case 'get_service_logs': {
+        return driver.getServiceLogs(String(args.service || ''), Number(args.lines) || 80);
+      }
+      case 'manage_service': {
+        const action = args.action as 'start' | 'stop' | 'restart' | 'reload';
+        const res = await driver.serviceAction(String(args.service || ''), action);
+        return res.exitCode === 0
+          ? res.stdout || `Service ${args.service} : ${action} réussi.`
+          : `Erreur (${res.exitCode}): ${res.stderr}`;
+      }
+      case 'list_docker_containers': {
+        const status = await driver.getDockerStatus();
+        return JSON.stringify(status, null, 2);
+      }
+      case 'get_docker_logs': {
+        return driver.getDockerLogs(String(args.container || ''), Number(args.lines) || 80);
+      }
+      case 'manage_docker': {
+        const action = args.action as 'start' | 'stop' | 'restart' | 'pause' | 'unpause';
+        const res = await driver.dockerAction(String(args.container || ''), action);
+        return res.exitCode === 0
+          ? res.stdout || `Docker ${action} ${args.container} réussi.`
+          : `Erreur (${res.exitCode}): ${res.stderr}`;
+      }
+      case 'get_security_audit': {
+        const audit = await driver.getSecurityAudit();
+        return JSON.stringify(audit, null, 2);
+      }
+      default:
+        throw new Error(`Outil inconnu : ${name}`);
+    }
+  }
+
+  // --- Multi-Provider LLM Adapters ---
+  private async callProvider(
+    config: AiConfig & { apiKey?: string },
+    systemPrompt: string,
+    history: InternalHistoryItem[]
+  ): Promise<ModelTurnResult> {
+    switch (config.provider) {
+      case 'openai':
+        return this.callOpenAi(config, systemPrompt, history);
+      case 'anthropic':
+        return this.callAnthropic(config, systemPrompt, history);
+      case 'gemini':
+        return this.callGemini(config, systemPrompt, history);
+      case 'ollama':
+        return this.callOllama(config, systemPrompt, history);
+      default:
+        throw new Error(`Fournisseur IA non supporté : ${config.provider}`);
+    }
+  }
+
+  private async callOpenAi(
+    config: AiConfig & { apiKey?: string },
+    systemPrompt: string,
+    history: InternalHistoryItem[]
+  ): Promise<ModelTurnResult> {
+    const base = (config.baseUrl || 'https://api.openai.com/v1').replace(/\/$/, '');
+    const endpoint = base.endsWith('/chat/completions')
+      ? base
+      : base.endsWith('/v1')
+        ? `${base}/chat/completions`
+        : `${base}/v1/chat/completions`;
+
+    const messages: unknown[] = [{ role: 'system', content: systemPrompt }];
+    for (const item of history) {
+      if (item.role === 'user') {
+        messages.push({ role: 'user', content: item.content });
+      } else if (item.role === 'assistant') {
+        messages.push({
+          role: 'assistant',
+          content: item.content || null,
+          ...(item.toolCalls?.length
+            ? {
+                tool_calls: item.toolCalls.map((tc) => ({
+                  id: tc.id,
+                  type: 'function',
+                  function: { name: tc.name, arguments: JSON.stringify(tc.args) },
+                })),
+              }
+            : {}),
+        });
+      } else if (item.role === 'tool') {
+        messages.push({
+          role: 'tool',
+          tool_call_id: item.toolCallId,
+          content: item.content,
+        });
+      }
+    }
+
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (config.apiKey) headers.Authorization = `Bearer ${config.apiKey}`;
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: config.model || 'gpt-4o-mini',
+        temperature: config.temperature,
+        messages,
+        tools: TOOL_SCHEMAS.map((t) => ({
+          type: 'function',
+          function: { name: t.name, description: t.description, parameters: t.parameters },
+        })),
+      }),
+      signal: AbortSignal.timeout(60000),
+    });
+
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new ProviderHttpError('OpenAI', res.status, txt, endpoint);
+    }
+
+    const data = (await res.json()) as {
+      choices?: Array<{
+        message?: {
+          content?: string | null;
+          tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }>;
+        };
+      }>;
+    };
+    const msg = data.choices?.[0]?.message;
+    const toolCalls = (msg?.tool_calls ?? []).map((tc) => {
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(tc.function?.arguments || '{}');
+      } catch {
+        parsed = {};
+      }
+      return {
+        id: tc.id || crypto.randomUUID(),
+        name: tc.function?.name || '',
+        args: parsed,
+      };
+    });
+
+    return { text: msg?.content || '', toolCalls };
+  }
+
+  private async callAnthropic(
+    config: AiConfig & { apiKey?: string },
+    systemPrompt: string,
+    history: InternalHistoryItem[]
+  ): Promise<ModelTurnResult> {
+    if (!config.apiKey) throw new Error('Clé API Anthropic manquante (ouvrez les paramètres IA).');
+    const base = (config.baseUrl || 'https://api.anthropic.com').replace(/\/$/, '');
+    const endpoint = base.endsWith('/v1/messages') ? base : `${base}/v1/messages`;
+
+    const messages: Array<{ role: 'user' | 'assistant'; content: unknown[] }> = [];
+    for (const item of history) {
+      if (item.role === 'user') {
+        messages.push({ role: 'user', content: [{ type: 'text', text: item.content }] });
+      } else if (item.role === 'assistant') {
+        const blocks: unknown[] = [];
+        if (item.content) blocks.push({ type: 'text', text: item.content });
+        for (const tc of item.toolCalls ?? []) {
+          blocks.push({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.args });
+        }
+        messages.push({ role: 'assistant', content: blocks });
+      } else if (item.role === 'tool') {
+        const block = { type: 'tool_result', tool_use_id: item.toolCallId, content: item.content };
+        const prev = messages[messages.length - 1];
+        if (prev && prev.role === 'user') {
+          prev.content.push(block);
+        } else {
+          messages.push({ role: 'user', content: [block] });
+        }
+      }
+    }
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': config.apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model: config.model || 'claude-sonnet-4-20250514',
+        max_tokens: 4096,
+        temperature: config.temperature,
+        system: systemPrompt,
+        messages,
+        tools: TOOL_SCHEMAS.map((t) => ({
+          name: t.name,
+          description: t.description,
+          input_schema: t.parameters,
+        })),
+      }),
+      signal: AbortSignal.timeout(60000),
+    });
+
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new ProviderHttpError('Anthropic', res.status, txt, endpoint);
+    }
+
+    const data = (await res.json()) as {
+      content?: Array<
+        | { type: 'text'; text: string }
+        | { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
+      >;
+    };
+    const textParts: string[] = [];
+    const toolCalls: ModelTurnResult['toolCalls'] = [];
+    for (const block of data.content ?? []) {
+      if (block.type === 'text') textParts.push(block.text);
+      else if (block.type === 'tool_use') {
+        toolCalls.push({ id: block.id, name: block.name, args: block.input || {} });
+      }
+    }
+    return { text: textParts.join('\n'), toolCalls };
+  }
+
+  private async callGemini(
+    config: AiConfig & { apiKey?: string },
+    systemPrompt: string,
+    history: InternalHistoryItem[]
+  ): Promise<ModelTurnResult> {
+    if (!config.apiKey) throw new Error('Clé API Google Gemini manquante (ouvrez les paramètres IA).');
+    const base = (config.baseUrl || 'https://generativelanguage.googleapis.com').replace(/\/$/, '');
+    const model = config.model || 'gemini-2.5-flash';
+    const endpoint = `${base}/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(config.apiKey)}`;
+
+    const contents: Array<{ role: 'user' | 'model'; parts: unknown[] }> = [];
+    for (const item of history) {
+      if (item.role === 'user') {
+        contents.push({ role: 'user', parts: [{ text: item.content }] });
+      } else if (item.role === 'assistant') {
+        const parts: unknown[] = [];
+        if (item.content) parts.push({ text: item.content });
+        for (const tc of item.toolCalls ?? []) {
+          parts.push({ functionCall: { name: tc.name, args: tc.args } });
+        }
+        contents.push({ role: 'model', parts });
+      } else if (item.role === 'tool') {
+        const part = {
+          functionResponse: {
+            name: item.toolName || 'tool',
+            response: { output: item.content },
+          },
+        };
+        const prev = contents[contents.length - 1];
+        if (prev && prev.role === 'user') {
+          prev.parts.push(part);
+        } else {
+          contents.push({ role: 'user', parts: [part] });
+        }
+      }
+    }
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents,
+        generationConfig: { temperature: config.temperature },
+        tools: [
+          {
+            functionDeclarations: TOOL_SCHEMAS.map((t) => ({
+              name: t.name,
+              description: t.description,
+              parameters: t.parameters,
+            })),
+          },
+        ],
+      }),
+      signal: AbortSignal.timeout(60000),
+    });
+
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new ProviderHttpError('Gemini', res.status, txt, endpoint);
+    }
+
+    const data = (await res.json()) as {
+      candidates?: Array<{
+        content?: {
+          parts?: Array<{
+            text?: string;
+            functionCall?: { name: string; args?: Record<string, unknown> };
+          }>;
+        };
+      }>;
+    };
+    const parts = data.candidates?.[0]?.content?.parts ?? [];
+    const textParts: string[] = [];
+    const toolCalls: ModelTurnResult['toolCalls'] = [];
+    for (const p of parts) {
+      if (p.text) textParts.push(p.text);
+      if (p.functionCall) {
+        toolCalls.push({
+          id: crypto.randomUUID(),
+          name: p.functionCall.name,
+          args: p.functionCall.args || {},
+        });
+      }
+    }
+    return { text: textParts.join('\n'), toolCalls };
+  }
+
+  private async callOllama(
+    config: AiConfig,
+    systemPrompt: string,
+    history: InternalHistoryItem[]
+  ): Promise<ModelTurnResult> {
+    const base = (config.baseUrl || 'http://localhost:11434').replace(/\/$/, '');
+    const messages: unknown[] = [{ role: 'system', content: systemPrompt }];
+    for (const item of history) {
+      if (item.role === 'user') {
+        messages.push({ role: 'user', content: item.content });
+      } else if (item.role === 'assistant') {
+        messages.push({
+          role: 'assistant',
+          content: item.content || '',
+          ...(item.toolCalls?.length
+            ? {
+                tool_calls: item.toolCalls.map((tc) => ({
+                  function: { name: tc.name, arguments: tc.args },
+                })),
+              }
+            : {}),
+        });
+      } else if (item.role === 'tool') {
+        messages.push({ role: 'tool', content: item.content });
+      }
+    }
+
+    const res = await fetch(`${base}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: config.model || 'llama3.1:8b',
+        stream: false,
+        options: { temperature: config.temperature },
+        messages,
+        tools: TOOL_SCHEMAS.map((t) => ({
+          type: 'function',
+          function: { name: t.name, description: t.description, parameters: t.parameters },
+        })),
+      }),
+      signal: AbortSignal.timeout(90000),
+    });
+
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new ProviderHttpError('Ollama', res.status, txt, `${base}/api/chat`);
+    }
+
+    const data = (await res.json()) as {
+      message?: {
+        content?: string;
+        tool_calls?: Array<{ function?: { name?: string; arguments?: Record<string, unknown> } }>;
+      };
+    };
+    const toolCalls = (data.message?.tool_calls ?? []).map((tc) => ({
+      id: crypto.randomUUID(),
+      name: tc.function?.name || '',
+      args: tc.function?.arguments || {},
+    }));
+    return { text: data.message?.content || '', toolCalls };
+  }
+}

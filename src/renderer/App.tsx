@@ -1,0 +1,1239 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  Bot,
+  Box,
+  Cpu,
+  FileCode2,
+  FolderTree,
+  Gauge,
+  HardDrive,
+  ListChecks,
+  Maximize2,
+  Minus,
+  PanelLeft,
+  Plus,
+  ScrollText,
+  Server,
+  Settings2,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  Terminal as TerminalIcon,
+  X,
+  Zap,
+} from 'lucide-react';
+import type {
+  ActiveSessionInfo,
+  AiAutonomyMode,
+  AiConfig,
+  AiMessage,
+  LogEntry,
+  ServerProfile,
+  SftpEntry,
+  SystemMetricsSnapshot,
+} from '../shared/types';
+import { ServerSidebar } from './components/Sidebar/ServerSidebar';
+import { TerminalPane } from './components/Terminal/TerminalPane';
+import { SftpExplorer } from './components/Files/SftpExplorer';
+import { FileEditor } from './components/Files/FileEditor';
+import { SystemDashboard } from './components/Monitor/SystemDashboard';
+import { ProcessesView } from './components/Admin/ProcessesView';
+import { ServicesView } from './components/Admin/ServicesView';
+import { DockerView } from './components/Admin/DockerView';
+import { SecurityView } from './components/Security/SecurityView';
+import { LogsViewer } from './components/Logs/LogsViewer';
+import { AiCopilotPanel } from './components/Ai/AiCopilotPanel';
+import { ProfileModal } from './components/Modals/ProfileModal';
+import { AgentModal } from './components/Modals/AgentModal';
+import { AiSettingsModal } from './components/Modals/AiSettingsModal';
+import { ConfirmDialog } from './components/Modals/ConfirmDialog';
+import { formatRate } from './utils/format';
+
+type WorkspaceView = 'terminal' | 'dashboard' | 'processes' | 'services' | 'docker' | 'security';
+
+interface TerminalTabItem {
+  kind: 'terminal';
+  id: string;
+  title: string;
+}
+
+interface EditorTabItem {
+  kind: 'editor';
+  id: string;
+  filePath: string;
+  title: string;
+  initialContent: string;
+  dirty: boolean;
+}
+
+type DeckTab = TerminalTabItem | EditorTabItem;
+
+interface SessionUiState {
+  activeView: WorkspaceView;
+  sftpVisible: boolean;
+  sftpSync: boolean;
+  terminalCwd: string;
+  tabs: DeckTab[];
+  activeTabId: string | null;
+  fontSize: number;
+  metricsHistory: SystemMetricsSnapshot[];
+  aiMessages: AiMessage[];
+  activeAiRunId: string | null;
+}
+
+interface ToastItem {
+  id: number;
+  message: string;
+  tone: 'ok' | 'error' | 'info';
+}
+
+const DEFAULT_AI_CONFIG: AiConfig = {
+  provider: 'ollama',
+  baseUrl: 'http://localhost:11434',
+  model: 'llama3.1:8b',
+  autonomyMode: 'hybrid',
+  temperature: 0.2,
+  maxSteps: 10,
+  hasApiKey: false,
+};
+
+const MAX_HISTORY_POINTS = 60;
+
+export const App: React.FC = () => {
+  const [profiles, setProfiles] = useState<ServerProfile[]>([]);
+  const [sessions, setSessions] = useState<ActiveSessionInfo[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [sessionStateMap, setSessionStateMap] = useState<Record<string, SessionUiState>>({});
+  const [connectingProfileId, setConnectingProfileId] = useState<string | null>(null);
+
+  const [aiOpen, setAiOpen] = useState(true);
+  const [aiConfig, setAiConfig] = useState<AiConfig>(DEFAULT_AI_CONFIG);
+  const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
+  const [agentModalOpen, setAgentModalOpen] = useState(false);
+
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [selectedLogId, setSelectedLogId] = useState<string | null>(null);
+  const [unreadErrors, setUnreadErrors] = useState(0);
+  const logsOpenRef = useRef(false);
+  logsOpenRef.current = logsOpen;
+
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [editingProfile, setEditingProfile] = useState<ServerProfile | null>(null);
+  const [deleteProfileTarget, setDeleteProfileTarget] = useState<ServerProfile | null>(null);
+
+  const [isMaximized, setIsMaximized] = useState(false);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastCounter = useRef(1);
+
+  const openLogsAt = useCallback((logId?: string | null) => {
+    setLogsOpen(true);
+    setUnreadErrors(0);
+    if (logId) setSelectedLogId(logId);
+  }, []);
+
+  const notify = useCallback((message: string, tone: 'ok' | 'error' | 'info' = 'info') => {
+    const id = toastCounter.current++;
+    setToasts((prev) => [...prev.slice(-3), { id, message, tone }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, tone === 'error' ? 7000 : 4200);
+  }, []);
+
+  const updateSessionState = useCallback(
+    (sessionId: string, updater: (prev: SessionUiState) => SessionUiState) => {
+      setSessionStateMap((prev) => {
+        const cur = prev[sessionId];
+        if (!cur) return prev;
+        return { ...prev, [sessionId]: updater(cur) };
+      });
+    },
+    []
+  );
+
+  // Initial load
+  useEffect(() => {
+    void window.termind.listProfiles().then(setProfiles);
+    void window.termind.getAiConfig().then(setAiConfig);
+    void window.termind.windowIsMaximized().then(setIsMaximized);
+    void window.termind.listLogs().then(setLogs);
+  }, []);
+
+  // Capture renderer uncaught errors / unhandled promise rejections without truncation
+  useEffect(() => {
+    const onError = (ev: ErrorEvent) => {
+      void window.termind.logFromRenderer({
+        level: 'error',
+        category: 'app',
+        source: 'system',
+        title: `Erreur interface : ${ev.message || 'Erreur JS'}`,
+        message: ev.message || 'Erreur inconnue dans le renderer',
+        errorDetail: {
+          name: ev.error?.name || 'Error',
+          message: ev.error?.message || ev.message || 'Erreur inconnue',
+          stack: ev.error?.stack || `${ev.filename}:${ev.lineno}:${ev.colno}`,
+        },
+      });
+    };
+    const onRejection = (ev: PromiseRejectionEvent) => {
+      const reason = ev.reason;
+      const msg = reason instanceof Error ? reason.message : String(reason);
+      void window.termind.logFromRenderer({
+        level: 'error',
+        category: 'app',
+        source: 'system',
+        title: 'Promesse rejetée (Interface)',
+        message: msg,
+        errorDetail: {
+          name: reason instanceof Error ? reason.name : 'UnhandledRejection',
+          message: msg,
+          stack: reason instanceof Error ? reason.stack : undefined,
+        },
+      });
+    };
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onRejection);
+    return () => {
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onRejection);
+    };
+  }, []);
+
+  // Subscribe to real-time audit log entries
+  useEffect(() => {
+    return window.termind.onLogEntry((entry) => {
+      setLogs((prev) => [...prev.slice(-2499), entry]);
+      if (entry.level === 'error' && !logsOpenRef.current) {
+        setUnreadErrors((n) => n + 1);
+      }
+    });
+  }, []);
+
+  // Global keyboard shortcuts: Ctrl+Shift+A (AI), Ctrl+Shift+L (Logs)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        setAiOpen((prev) => !prev);
+      } else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        setLogsOpen((prev) => {
+          if (!prev) setUnreadErrors(0);
+          return !prev;
+        });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // Subscribe to Electron main events
+  useEffect(() => {
+    const unsubMetrics = window.termind.onMetrics(({ sessionId, snapshot }) => {
+      setSessionStateMap((prev) => {
+        const cur = prev[sessionId];
+        if (!cur) return prev;
+        const nextHistory = [...cur.metricsHistory, snapshot].slice(-MAX_HISTORY_POINTS);
+        return { ...prev, [sessionId]: { ...cur, metricsHistory: nextHistory } };
+      });
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.sessionId === sessionId && s.telemetryMode !== snapshot.mode
+            ? { ...s, telemetryMode: snapshot.mode }
+            : s
+        )
+      );
+    });
+
+    const unsubCwd = window.termind.onTerminalCwd(({ sessionId, cwd }) => {
+      setSessionStateMap((prev) => {
+        const cur = prev[sessionId];
+        if (!cur || cur.terminalCwd === cwd) return prev;
+        return { ...prev, [sessionId]: { ...cur, terminalCwd: cwd } };
+      });
+    });
+
+    const unsubStatus = window.termind.onSessionStatus(({ sessionId, status, telemetryMode, error }) => {
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.sessionId === sessionId
+            ? { ...s, status, telemetryMode: telemetryMode ?? s.telemetryMode, error }
+            : s
+        )
+      );
+      if (status === 'error' && error) {
+        notify(`Erreur session : ${error}`, 'error');
+      }
+    });
+
+    const unsubAi = window.termind.onAiEvent((ev) => {
+      setSessionStateMap((prev) => {
+        const cur = prev[ev.sessionId];
+        if (!cur) return prev;
+        let nextMessages = cur.aiMessages;
+        if (ev.message) {
+          const exists = cur.aiMessages.some((m) => m.id === ev.message!.id);
+          nextMessages = exists
+            ? cur.aiMessages.map((m) => (m.id === ev.message!.id ? ev.message! : m))
+            : [...cur.aiMessages, ev.message];
+        }
+        const nextRunId =
+          ev.type === 'run_complete' || ev.type === 'run_error'
+            ? null
+            : ev.runId;
+        return {
+          ...prev,
+          [ev.sessionId]: {
+            ...cur,
+            aiMessages: nextMessages,
+            activeAiRunId: nextRunId,
+          },
+        };
+      });
+      if (ev.type === 'tool_pending') {
+        setAiOpen(true);
+      }
+    });
+
+    return () => {
+      unsubMetrics();
+      unsubCwd();
+      unsubStatus();
+      unsubAi();
+    };
+  }, [notify]);
+
+  const activeSession = useMemo(
+    () => sessions.find((s) => s.sessionId === activeSessionId) ?? null,
+    [sessions, activeSessionId]
+  );
+
+  const activeUi = activeSessionId ? sessionStateMap[activeSessionId] ?? null : null;
+  const activeSnapshot =
+    activeUi && activeUi.metricsHistory.length > 0
+      ? activeUi.metricsHistory[activeUi.metricsHistory.length - 1]
+      : null;
+
+  const pendingApprovalsCount = useMemo(() => {
+    if (!activeUi) return 0;
+    return activeUi.aiMessages.reduce(
+      (count, m) =>
+        count + (m.toolCalls?.filter((tc) => tc.status === 'pending_approval').length ?? 0),
+      0
+    );
+  }, [activeUi]);
+
+  // Connect to a profile and open initial terminal
+  const handleConnectProfile = useCallback(
+    async (profile: ServerProfile) => {
+      setConnectingProfileId(profile.id);
+      try {
+        const info = await window.termind.connectSession(profile.id);
+        const { terminalId } = await window.termind.openTerminal(info.sessionId, 110, 30);
+        const initialTerm: TerminalTabItem = {
+          kind: 'terminal',
+          id: terminalId,
+          title: 'bash #1',
+        };
+        const initialSnap = await window.termind.getMetricsSnapshot(info.sessionId);
+
+        setSessions((prev) => [...prev, info]);
+        setSessionStateMap((prev) => ({
+          ...prev,
+          [info.sessionId]: {
+            activeView: 'terminal',
+            sftpVisible: true,
+            sftpSync: true,
+            terminalCwd: info.cwd,
+            tabs: [initialTerm],
+            activeTabId: terminalId,
+            fontSize: 13.5,
+            metricsHistory: initialSnap ? [initialSnap] : [],
+            aiMessages: [],
+            activeAiRunId: null,
+          },
+        }));
+        setActiveSessionId(info.sessionId);
+        notify(`Connecté à ${profile.name}`, 'ok');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err), 'error');
+      } finally {
+        setConnectingProfileId(null);
+      }
+    },
+    [notify]
+  );
+
+  const handleCloseSession = async (sessionId: string) => {
+    await window.termind.disconnectSession(sessionId);
+    setSessions((prev) => {
+      const remaining = prev.filter((s) => s.sessionId !== sessionId);
+      if (activeSessionId === sessionId) {
+        setActiveSessionId(remaining[0]?.sessionId ?? null);
+      }
+      return remaining;
+    });
+    setSessionStateMap((prev) => {
+      const copy = { ...prev };
+      delete copy[sessionId];
+      return copy;
+    });
+  };
+
+  const handleNewTerminalTab = async (
+    sessionId: string,
+    initialCommand?: string,
+    customTitle?: string
+  ) => {
+    try {
+      const { terminalId } = await window.termind.openTerminal(
+        sessionId,
+        110,
+        30,
+        initialCommand
+      );
+      updateSessionState(sessionId, (cur) => {
+        const termCount = cur.tabs.filter((t) => t.kind === 'terminal').length + 1;
+        const tab: TerminalTabItem = {
+          kind: 'terminal',
+          id: terminalId,
+          title: customTitle || `bash #${termCount}`,
+        };
+        return {
+          ...cur,
+          activeView: 'terminal',
+          tabs: [...cur.tabs, tab],
+          activeTabId: terminalId,
+        };
+      });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleCloseDeckTab = (sessionId: string, tab: DeckTab) => {
+    if (tab.kind === 'terminal') {
+      void window.termind.closeTerminal(sessionId, tab.id);
+    }
+    updateSessionState(sessionId, (cur) => {
+      const remaining = cur.tabs.filter((t) => t.id !== tab.id);
+      const nextActive =
+        cur.activeTabId === tab.id ? remaining[remaining.length - 1]?.id ?? null : cur.activeTabId;
+      return { ...cur, tabs: remaining, activeTabId: nextActive };
+    });
+  };
+
+  const handleOpenRemoteFile = async (sessionId: string, entry: SftpEntry) => {
+    const existing = sessionStateMap[sessionId]?.tabs.find(
+      (t) => t.kind === 'editor' && t.filePath === entry.path
+    );
+    if (existing) {
+      updateSessionState(sessionId, (cur) => ({
+        ...cur,
+        activeView: 'terminal',
+        activeTabId: existing.id,
+      }));
+      return;
+    }
+
+    try {
+      const res = await window.termind.sftpReadFile(sessionId, entry.path);
+      const tabId = `editor:${entry.path}`;
+      const tab: EditorTabItem = {
+        kind: 'editor',
+        id: tabId,
+        filePath: entry.path,
+        title: entry.name,
+        initialContent: res.content,
+        dirty: false,
+      };
+      updateSessionState(sessionId, (cur) => ({
+        ...cur,
+        activeView: 'terminal',
+        tabs: [...cur.tabs, tab],
+        activeTabId: tabId,
+      }));
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleSyncTerminalToDir = (sessionId: string, dirPath: string) => {
+    const st = sessionStateMap[sessionId];
+    if (!st) return;
+    const targetTerm =
+      st.tabs.find((t) => t.kind === 'terminal' && t.id === st.activeTabId) ||
+      st.tabs.find((t) => t.kind === 'terminal');
+    if (targetTerm) {
+      const escaped = dirPath.replace(/'/g, "'\\''");
+      void window.termind.writeTerminal(sessionId, targetTerm.id, `cd '${escaped}'\n`);
+      updateSessionState(sessionId, (cur) => ({ ...cur, activeTabId: targetTerm.id }));
+    }
+  };
+
+  const handleSendAiPrompt = async (prompt: string) => {
+    if (!activeSessionId || !activeUi) return;
+    const optimisticUserMsg: AiMessage = {
+      id: `local-${Date.now()}`,
+      role: 'user',
+      content: prompt,
+      timestamp: Date.now(),
+    };
+    updateSessionState(activeSessionId, (cur) => ({
+      ...cur,
+      aiMessages: [...cur.aiMessages, optimisticUserMsg],
+    }));
+    const { runId } = await window.termind.aiSendPrompt(
+      activeSessionId,
+      prompt,
+      activeUi.terminalCwd
+    );
+    updateSessionState(activeSessionId, (cur) => ({
+      ...cur,
+      activeAiRunId: runId,
+    }));
+  };
+
+  const handleChangeAutonomy = async (mode: AiAutonomyMode) => {
+    const saved = await window.termind.saveAiConfig({
+      provider: aiConfig.provider,
+      baseUrl: aiConfig.baseUrl,
+      model: aiConfig.model,
+      autonomyMode: mode,
+      temperature: aiConfig.temperature,
+      maxSteps: aiConfig.maxSteps,
+    });
+    setAiConfig(saved);
+  };
+
+  const handleDeleteProfileConfirm = async () => {
+    if (!deleteProfileTarget) return;
+    await window.termind.deleteProfile(deleteProfileTarget.id);
+    setProfiles((prev) => prev.filter((p) => p.id !== deleteProfileTarget.id));
+    notify(`Profil supprimé : ${deleteProfileTarget.name}`, 'info');
+    setDeleteProfileTarget(null);
+  };
+
+  const demoProfile = profiles.find((p) => p.isDemo);
+
+  return (
+    <div className="app-shell">
+      {/* Custom Titlebar with Windows Terminal-style Session Tabs */}
+      <header className="titlebar">
+        <div className="titlebar-left">
+          <div className="brand-mark">
+            <img
+              src="./icon.svg"
+              alt=""
+              width={22}
+              height={22}
+              style={{ display: 'block', borderRadius: 5 }}
+            />
+            <span>TERMIND</span>
+          </div>
+
+          <div className="session-tabs" role="tablist" aria-label="Sessions serveur ouvertes">
+            {sessions.map((s) => {
+              const st = sessionStateMap[s.sessionId];
+              const last = st?.metricsHistory[st.metricsHistory.length - 1];
+              const isAct = s.sessionId === activeSessionId;
+              return (
+                <div
+                  key={s.sessionId}
+                  role="tab"
+                  aria-selected={isAct}
+                  tabIndex={0}
+                  className={`session-tab ${isAct ? 'active' : ''}`}
+                  onClick={() => {
+                    setLogsOpen(false);
+                    setActiveSessionId(s.sessionId);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      setLogsOpen(false);
+                      setActiveSessionId(s.sessionId);
+                    }
+                  }}
+                >
+                  <span
+                    className="session-tab-dot"
+                    style={{ background: s.status === 'connected' ? s.color : 'var(--crit)' }}
+                  />
+                  <span className="trunc" style={{ fontSize: 12, fontWeight: isAct ? 600 : 500 }}>
+                    {s.profileName}
+                  </span>
+                  {last && (
+                    <span className="mono num" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                      {last.cpu.totalPercent.toFixed(0)}%
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="session-tab-close"
+                    aria-label={`Fermer ${s.profileName}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleCloseSession(s.sessionId);
+                    }}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              );
+            })}
+            <button
+              type="button"
+              className="icon-btn"
+              title="Ajouter un serveur SSH"
+              aria-label="Ajouter un serveur SSH"
+              onClick={() => {
+                setEditingProfile(null);
+                setProfileModalOpen(true);
+              }}
+            >
+              <Plus size={14} />
+            </button>
+          </div>
+        </div>
+
+        <div className="titlebar-right">
+          {activeSession && (
+            <button
+              type="button"
+              className={`tb-pill ${activeSession.telemetryMode === 'agent' ? 'agent-active' : ''}`}
+              onClick={() => setAgentModalOpen(true)}
+              title="Gérer la supervision hybride (Sans agent SSH / Agent haute précision)"
+            >
+              <Zap size={12} />
+              <span>
+                {activeSession.telemetryMode === 'agent'
+                  ? 'Agent 500ms'
+                  : activeSession.telemetryMode === 'demo'
+                    ? 'Mode Démo'
+                    : 'SSH Sans Agent'}
+              </span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            className={`tb-pill ${logsOpen ? 'agent-active' : ''}`}
+            style={
+              unreadErrors > 0 && !logsOpen
+                ? { borderColor: 'rgba(251, 113, 133, 0.55)', background: 'var(--crit-dim)', color: '#fecdd3' }
+                : undefined
+            }
+            onClick={() => {
+              setLogsOpen((v) => {
+                if (!v) setUnreadErrors(0);
+                return !v;
+              });
+            }}
+            title="Ouvrir les Journaux & Audit complets non tronqués (Ctrl+Shift+L)"
+          >
+            <ScrollText size={12} />
+            <span>Journaux</span>
+            {unreadErrors > 0 && (
+              <span className="badge badge-crit" style={{ padding: '0 5px', fontSize: 10 }}>
+                {unreadErrors}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className={`tb-pill ${aiOpen ? 'ai-active' : ''}`}
+            onClick={() => setAiOpen((v) => !v)}
+            title="Afficher / masquer le Copilote IA (Ctrl+Shift+A)"
+          >
+            <Sparkles size={12} />
+            <span>Copilote IA</span>
+            {pendingApprovalsCount > 0 && (
+              <span className="badge badge-warn" style={{ padding: '0 5px', fontSize: 10 }}>
+                {pendingApprovalsCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setAiSettingsOpen(true)}
+            title="Paramètres IA (OpenAI, Claude, Gemini, Ollama)"
+            aria-label="Paramètres IA"
+          >
+            <Settings2 size={14} />
+          </button>
+
+          <div className="win-controls">
+            <button
+              type="button"
+              className="win-btn"
+              onClick={() => void window.termind.windowMinimize()}
+              aria-label="Réduire"
+            >
+              <Minus size={14} />
+            </button>
+            <button
+              type="button"
+              className="win-btn"
+              onClick={async () => {
+                await window.termind.windowMaximize();
+                setIsMaximized(await window.termind.windowIsMaximized());
+              }}
+              aria-label={isMaximized ? 'Restaurer' : 'Agrandir'}
+            >
+              {isMaximized ? <Square size={11} /> : <Maximize2 size={12} />}
+            </button>
+            <button
+              type="button"
+              className="win-btn close"
+              onClick={() => void window.termind.windowClose()}
+              aria-label="Fermer"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main 3-column Body */}
+      <div className="app-body">
+        <ServerSidebar
+          profiles={profiles}
+          sessions={sessions}
+          activeSessionId={activeSessionId}
+          activeMetrics={activeSnapshot}
+          connectingProfileId={connectingProfileId}
+          onConnectProfile={(p) => void handleConnectProfile(p)}
+          onSelectSession={(sid) => {
+            setLogsOpen(false);
+            setActiveSessionId(sid);
+          }}
+          onNewProfile={() => {
+            setEditingProfile(null);
+            setProfileModalOpen(true);
+          }}
+          onEditProfile={(p) => {
+            setEditingProfile(p);
+            setProfileModalOpen(true);
+          }}
+          onDeleteProfile={(p) => setDeleteProfileTarget(p)}
+        />
+
+        {/* Central Server Cockpit */}
+        <main className="workspace-main" style={{ position: 'relative' }}>
+          {logsOpen && (
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                zIndex: 30,
+                background: 'var(--bg-canvas)',
+                display: 'flex',
+                flexDirection: 'column',
+              }}
+            >
+              <LogsViewer
+                logs={logs}
+                activeSessionId={activeSessionId}
+                initialSelectedLogId={selectedLogId}
+                onClear={() => {
+                  void window.termind.clearLogs();
+                  setLogs([]);
+                  setSelectedLogId(null);
+                  setUnreadErrors(0);
+                }}
+                onClose={() => setLogsOpen(false)}
+                onNotify={notify}
+              />
+            </div>
+          )}
+
+          {!activeSession || !activeUi ? (
+            <div className="welcome-screen">
+              <div className="welcome-card">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+                  <img
+                    src="./icon.svg"
+                    alt="Logo Termind"
+                    width={46}
+                    height={46}
+                    style={{ display: 'block', borderRadius: 11 }}
+                  />
+                  <div>
+                    <h1 style={{ margin: 0, fontSize: 20 }}>Bienvenue sur Termind</h1>
+                    <p style={{ margin: '2px 0 0', color: 'var(--text-secondary)', fontSize: 13 }}>
+                      Cockpit d’administration Linux tout-en-un : Terminal SSH, SFTP, Monitoring temps réel et Copilote IA.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="feature-grid">
+                  <div className="feature-tile">
+                    <TerminalIcon size={17} color="var(--accent)" style={{ flexShrink: 0, marginTop: 2 }} />
+                    <div>
+                      <strong style={{ fontSize: 12.5 }}>Terminal & SFTP synchronisés</strong>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
+                        Multi-onglets xterm.js, explorateur SFTP façon MobaXterm et éditeur CodeMirror intégré.
+                      </div>
+                    </div>
+                  </div>
+                  <div className="feature-tile">
+                    <Gauge size={17} color="var(--ok)" style={{ flexShrink: 0, marginTop: 2 }} />
+                    <div>
+                      <strong style={{ fontSize: 12.5 }}>Supervision hybride</strong>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
+                        Sans agent via SSH dès la connexion, ou agent léger 500ms déployable en 1 clic.
+                      </div>
+                    </div>
+                  </div>
+                  <div className="feature-tile">
+                    <HardDrive size={17} color="var(--warn)" style={{ flexShrink: 0, marginTop: 2 }} />
+                    <div>
+                      <strong style={{ fontSize: 12.5 }}>Processus, Systemd & Docker</strong>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
+                        Kill, start/stop/restart, journaux journalctl et shell conteneur en un clic.
+                      </div>
+                    </div>
+                  </div>
+                  <div className="feature-tile">
+                    <Bot size={17} color="var(--ai-accent)" style={{ flexShrink: 0, marginTop: 2 }} />
+                    <div>
+                      <strong style={{ fontSize: 12.5 }}>Copilote IA sécurisé</strong>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
+                        Ollama, OpenAI, Claude & Gemini avec diagnostic auto et validation humaine des actions.
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', paddingTop: 4 }}>
+                  {demoProfile && (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={connectingProfileId !== null}
+                      onClick={() => void handleConnectProfile(demoProfile)}
+                    >
+                      <Sparkles size={14} /> Explorer le serveur Démo interactif
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      setEditingProfile(null);
+                      setProfileModalOpen(true);
+                    }}
+                  >
+                    <Server size={14} /> Connecter mon serveur Linux (SSH)
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => setAiSettingsOpen(true)}
+                  >
+                    <Settings2 size={14} /> Configurer le moteur IA
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Workspace View Bar */}
+              <div className="workspace-bar">
+                <nav className="nav-pills" aria-label="Vues du serveur actif">
+                  {(
+                    [
+                      ['terminal', 'Terminal & SFTP', TerminalIcon],
+                      ['dashboard', 'Tableau de bord', Gauge],
+                      ['processes', 'Processus', Cpu],
+                      ['services', 'Systemd', ListChecks],
+                      ['docker', 'Docker', Box],
+                      ['security', 'Sécurité', ShieldCheck],
+                    ] as const
+                  ).map(([key, label, Icon]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`nav-pill ${activeUi.activeView === key ? 'active' : ''}`}
+                      onClick={() =>
+                        updateSessionState(activeSession.sessionId, (cur) => ({
+                          ...cur,
+                          activeView: key,
+                        }))
+                      }
+                    >
+                      <Icon size={14} />
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                </nav>
+
+                {activeSnapshot && (
+                  <div className="live-strip" aria-label="Métriques en direct">
+                    <span className="live-metric">
+                      <Cpu size={12} color="var(--accent)" />
+                      <span>CPU</span>
+                      <strong className="mono" style={{ color: 'var(--text-primary)' }}>
+                        {activeSnapshot.cpu.totalPercent.toFixed(0)}%
+                      </strong>
+                    </span>
+                    <span className="live-metric">
+                      <Activity size={12} color="#818cf8" />
+                      <span>RAM</span>
+                      <strong className="mono" style={{ color: 'var(--text-primary)' }}>
+                        {activeSnapshot.memory.usedPercent.toFixed(0)}%
+                      </strong>
+                    </span>
+                    <span className="live-metric mono" style={{ fontSize: 11 }}>
+                      <span style={{ color: '#22d3ee' }}>
+                        ↓{formatRate(activeSnapshot.network.reduce((s, n) => s + n.rxBytesPerSec, 0))}
+                      </span>
+                      <span style={{ color: '#c084fc' }}>
+                        ↑{formatRate(activeSnapshot.network.reduce((s, n) => s + n.txBytesPerSec, 0))}
+                      </span>
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Workspace Stage: keep Terminal & SFTP mounted for ALL active sessions so PTYs persist! */}
+              <div className="workspace-content">
+                {sessions.map((sess) => {
+                  const st = sessionStateMap[sess.sessionId];
+                  if (!st) return null;
+                  const isCurrentSession = sess.sessionId === activeSessionId;
+                  const showTerminalCockpit = isCurrentSession && st.activeView === 'terminal';
+
+                  return (
+                    <div
+                      key={sess.sessionId}
+                      className="cockpit-split"
+                      style={{ display: showTerminalCockpit ? 'flex' : 'none' }}
+                    >
+                      {st.sftpVisible && (
+                        <SftpExplorer
+                          sessionId={sess.sessionId}
+                          terminalCwd={st.terminalCwd}
+                          syncEnabled={st.sftpSync}
+                          onToggleSync={() =>
+                            updateSessionState(sess.sessionId, (cur) => ({
+                              ...cur,
+                              sftpSync: !cur.sftpSync,
+                            }))
+                          }
+                          onOpenFile={(entry) => void handleOpenRemoteFile(sess.sessionId, entry)}
+                          onSyncTerminalToDir={(dir) => handleSyncTerminalToDir(sess.sessionId, dir)}
+                          onNotify={notify}
+                        />
+                      )}
+
+                      <div className="terminal-deck">
+                        <div className="subtab-bar">
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, minInlineSize: 0, flex: 1 }}>
+                            <button
+                              type="button"
+                              className={`icon-btn ${st.sftpVisible ? 'active' : ''}`}
+                              title={st.sftpVisible ? 'Masquer l’explorateur SFTP' : 'Afficher l’explorateur SFTP'}
+                              onClick={() =>
+                                updateSessionState(sess.sessionId, (cur) => ({
+                                  ...cur,
+                                  sftpVisible: !cur.sftpVisible,
+                                }))
+                              }
+                            >
+                              {st.sftpVisible ? <PanelLeft size={14} /> : <FolderTree size={14} />}
+                            </button>
+
+                            <div className="subtabs">
+                              {st.tabs.map((tab) => {
+                                const isTabAct = st.activeTabId === tab.id;
+                                return (
+                                  <div
+                                    key={tab.id}
+                                    className={`subtab ${isTabAct ? 'active' : ''}`}
+                                    role="button"
+                                    tabIndex={0}
+                                    onClick={() =>
+                                      updateSessionState(sess.sessionId, (cur) => ({
+                                        ...cur,
+                                        activeTabId: tab.id,
+                                      }))
+                                    }
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter' || e.key === ' ') {
+                                        updateSessionState(sess.sessionId, (cur) => ({
+                                          ...cur,
+                                          activeTabId: tab.id,
+                                        }));
+                                      }
+                                    }}
+                                  >
+                                    {tab.kind === 'terminal' ? (
+                                      <TerminalIcon size={12} color="var(--accent)" />
+                                    ) : (
+                                      <FileCode2 size={12} color="#fbbf24" />
+                                    )}
+                                    <span className="trunc">{tab.title}</span>
+                                    {tab.kind === 'editor' && tab.dirty && (
+                                      <span className="dirty-dot" title="Modifications non enregistrées" />
+                                    )}
+                                    <button
+                                      type="button"
+                                      className="session-tab-close"
+                                      aria-label={`Fermer ${tab.title}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleCloseDeckTab(sess.sessionId, tab);
+                                      }}
+                                    >
+                                      <X size={11} />
+                                    </button>
+                                  </div>
+                                );
+                              })}
+                            </div>
+
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title="Ouvrir un nouvel onglet terminal SSH"
+                              onClick={() => void handleNewTerminalTab(sess.sessionId)}
+                            >
+                              <Plus size={14} />
+                            </button>
+                          </div>
+
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                            <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                              Ctrl+Shift+F : rechercher
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="terminal-stage">
+                          {st.tabs.length === 0 ? (
+                            <div
+                              style={{
+                                height: '100%',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                flexDirection: 'column',
+                                gap: 10,
+                                color: 'var(--text-muted)',
+                              }}
+                            >
+                              <span>Aucun terminal ouvert</span>
+                              <button
+                                type="button"
+                                className="btn btn-primary"
+                                onClick={() => void handleNewTerminalTab(sess.sessionId)}
+                              >
+                                <Plus size={14} /> Nouvel onglet terminal
+                              </button>
+                            </div>
+                          ) : (
+                            st.tabs.map((tab) => {
+                              const isTabVisible = showTerminalCockpit && st.activeTabId === tab.id;
+                              if (tab.kind === 'terminal') {
+                                return (
+                                  <TerminalPane
+                                    key={tab.id}
+                                    sessionId={sess.sessionId}
+                                    terminalId={tab.id}
+                                    visible={isTabVisible}
+                                    fontSize={st.fontSize}
+                                  />
+                                );
+                              }
+                              return (
+                                <div
+                                  key={tab.id}
+                                  style={{
+                                    display: isTabVisible ? 'flex' : 'none',
+                                    width: '100%',
+                                    height: '100%',
+                                  }}
+                                >
+                                  <FileEditor
+                                    sessionId={sess.sessionId}
+                                    filePath={tab.filePath}
+                                    initialContent={tab.initialContent}
+                                    onDirtyChange={(dirty) =>
+                                      updateSessionState(sess.sessionId, (cur) => ({
+                                        ...cur,
+                                        tabs: cur.tabs.map((t) =>
+                                          t.id === tab.id && t.kind === 'editor'
+                                            ? { ...t, dirty }
+                                            : t
+                                        ),
+                                      }))
+                                    }
+                                    onNotify={notify}
+                                  />
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {activeUi.activeView === 'dashboard' && (
+                  <SystemDashboard
+                    snapshot={activeSnapshot}
+                    history={activeUi.metricsHistory}
+                    onOpenAgentModal={() => setAgentModalOpen(true)}
+                  />
+                )}
+
+                {activeUi.activeView === 'processes' && (
+                  <ProcessesView sessionId={activeSession.sessionId} onNotify={notify} />
+                )}
+
+                {activeUi.activeView === 'services' && (
+                  <ServicesView sessionId={activeSession.sessionId} onNotify={notify} />
+                )}
+
+                {activeUi.activeView === 'docker' && (
+                  <DockerView
+                    sessionId={activeSession.sessionId}
+                    onExecInTerminal={(cmd, label) =>
+                      void handleNewTerminalTab(activeSession.sessionId, cmd, label)
+                    }
+                    onNotify={notify}
+                  />
+                )}
+
+                {activeUi.activeView === 'security' && (
+                  <SecurityView
+                    sessionId={activeSession.sessionId}
+                    serverName={activeSession.profileName}
+                    onAskAi={(prompt) => {
+                      setAiOpen(true);
+                      void handleSendAiPrompt(prompt);
+                    }}
+                    onNotify={notify}
+                  />
+                )}
+              </div>
+            </>
+          )}
+        </main>
+
+        {/* Right Dockable AI Copilot Panel */}
+        {aiOpen && activeSession && activeUi && (
+          <AiCopilotPanel
+            sessionId={activeSession.sessionId}
+            serverName={activeSession.profileName}
+            currentCwd={activeUi.terminalCwd}
+            config={aiConfig}
+            messages={activeUi.aiMessages}
+            activeRunId={activeUi.activeAiRunId}
+            onChangeAutonomy={(mode) => void handleChangeAutonomy(mode)}
+            onOpenSettings={() => setAiSettingsOpen(true)}
+            onSendPrompt={(prompt) => void handleSendAiPrompt(prompt)}
+            onResolveApproval={(runId, toolCallId, approved, editedCommand) => {
+              void window.termind.aiResolveApproval(runId, toolCallId, approved, editedCommand);
+            }}
+            onClearHistory={() => {
+              void window.termind.aiClearHistory(activeSession.sessionId);
+              updateSessionState(activeSession.sessionId, (cur) => ({
+                ...cur,
+                aiMessages: [],
+                activeAiRunId: null,
+              }));
+            }}
+            onOpenLogs={() => {
+              const latestError = [...logs].reverse().find((l) => l.level === 'error');
+              openLogsAt(latestError?.id ?? null);
+            }}
+            onClose={() => setAiOpen(false)}
+          />
+        )}
+      </div>
+
+      {/* Native <dialog> Modals */}
+      <ProfileModal
+        open={profileModalOpen}
+        editing={editingProfile}
+        onClose={() => setProfileModalOpen(false)}
+        onSaved={(saved) => {
+          setProfiles((prev) => {
+            const exists = prev.some((p) => p.id === saved.id);
+            return exists ? prev.map((p) => (p.id === saved.id ? saved : p)) : [...prev, saved];
+          });
+          notify(`Profil enregistré : ${saved.name}`, 'ok');
+        }}
+      />
+
+      <AgentModal
+        open={agentModalOpen}
+        sessionId={activeSessionId}
+        serverName={activeSession?.profileName || ''}
+        onClose={() => setAgentModalOpen(false)}
+        onStatusUpdated={(st) => {
+          if (activeSessionId) {
+            setSessions((prev) =>
+              prev.map((s) =>
+                s.sessionId === activeSessionId ? { ...s, telemetryMode: st.activeMode } : s
+              )
+            );
+          }
+        }}
+      />
+
+      <AiSettingsModal
+        open={aiSettingsOpen}
+        config={aiConfig}
+        onClose={() => setAiSettingsOpen(false)}
+        onSaved={(cfg) => {
+          setAiConfig(cfg);
+          notify(`Moteur IA configuré : ${cfg.provider} (${cfg.model})`, 'ok');
+        }}
+      />
+
+      <ConfirmDialog
+        open={deleteProfileTarget !== null}
+        danger
+        title="Supprimer le profil serveur"
+        message={
+          deleteProfileTarget
+            ? `Supprimer définitivement le profil "${deleteProfileTarget.name}" (${deleteProfileTarget.host}) et ses identifiants enregistrés ?`
+            : ''
+        }
+        confirmLabel="Supprimer"
+        onConfirm={() => void handleDeleteProfileConfirm()}
+        onCancel={() => setDeleteProfileTarget(null)}
+      />
+
+      {/* Toast Notifications */}
+      <div className="toast-stack" aria-live="polite">
+        {toasts.map((t) => (
+          <div key={t.id} className={`toast ${t.tone}`} style={{ justifyContent: 'space-between' }}>
+            <span style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{t.message}</span>
+            {t.tone === 'error' && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ flexShrink: 0 }}
+                onClick={() => {
+                  const latestErr = [...logs].reverse().find((l) => l.level === 'error');
+                  openLogsAt(latestErr?.id ?? null);
+                }}
+              >
+                Logs
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
