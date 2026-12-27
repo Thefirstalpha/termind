@@ -401,6 +401,60 @@ export class AiOrchestrator {
     return { runId, conversationId: conv.id, userMessage: userMsg, summary };
   }
 
+  public async retryLastTurn(
+    sessionId: string,
+    conversationId: string,
+    currentCwd?: string
+  ): Promise<{
+    runId: string;
+    conversationId: string;
+    summary: AiConversationSummary;
+  }> {
+    const conv = this.getOrLoadConversation(conversationId);
+    if (!conv) {
+      throw new Error('Conversation IA introuvable.');
+    }
+    if (conv.modelHistory.length === 0) {
+      throw new Error('Aucun historique à relancer dans cette session.');
+    }
+
+    const runId = crypto.randomUUID();
+    const info = this.sessionManager.getSessionInfo(sessionId);
+
+    // Reuse the failed assistant message in-place so already-executed tool calls stay visible
+    // and we resume directly from modelHistory without duplicating user prompt or re-running tools.
+    const lastMsg = conv.messages[conv.messages.length - 1];
+    let existingAssistantMsg: AiMessage | undefined;
+    if (lastMsg && lastMsg.role === 'assistant' && lastMsg.error) {
+      lastMsg.error = undefined;
+      if (lastMsg.content.startsWith('Impossible de contacter le moteur IA')) {
+        lastMsg.content = '';
+      }
+      lastMsg.isStreaming = true;
+      lastMsg.timestamp = Date.now();
+      existingAssistantMsg = lastMsg;
+    }
+
+    const summary = this.persist(conv);
+
+    this.logger.log({
+      level: 'info',
+      category: 'ai',
+      source: 'user',
+      sessionId,
+      serverName: info?.profileName,
+      host: info?.host,
+      title: `Nouvelle tentative IA (${conv.title})`,
+      message: 'Relance du dernier tour IA suite à une erreur moteur.',
+      meta: { runId, conversationId: conv.id, currentCwd },
+    });
+
+    setImmediate(() => {
+      void this.executeAgentLoop(sessionId, conv, runId, currentCwd, existingAssistantMsg);
+    });
+    return { runId, conversationId: conv.id, summary };
+  }
+
   private buildSystemPrompt(sessionId: string, currentCwd?: string): string {
     const info = this.sessionManager.getSessionInfo(sessionId);
     const driver = this.sessionManager.getDriver(sessionId);
@@ -433,14 +487,15 @@ export class AiOrchestrator {
     sessionId: string,
     conv: StoredAiConversation,
     runId: string,
-    currentCwd?: string
+    currentCwd?: string,
+    existingAssistantMsg?: AiMessage
   ): Promise<void> {
     const config = this.store.getAiConfigWithSecret();
     const conversationId = conv.id;
     const uiList = conv.messages;
     const mHistory = conv.modelHistory;
 
-    const assistantMsg: AiMessage = {
+    const assistantMsg: AiMessage = existingAssistantMsg ?? {
       id: crypto.randomUUID(),
       role: 'assistant',
       content: '',
@@ -448,7 +503,9 @@ export class AiOrchestrator {
       toolCalls: [],
       isStreaming: true,
     };
-    uiList.push(assistantMsg);
+    if (!existingAssistantMsg) {
+      uiList.push(assistantMsg);
+    }
     this.emit({
       sessionId,
       conversationId,

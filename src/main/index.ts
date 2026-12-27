@@ -581,6 +581,11 @@ function registerIpcHandlers(): void {
       aiOrchestrator.sendPrompt(sessionId, conversationId, prompt, currentCwd)
   );
   ipcMain.handle(
+    'termind:ai:retry',
+    (_e, sessionId: string, conversationId: string, currentCwd?: string) =>
+      aiOrchestrator.retryLastTurn(sessionId, conversationId, currentCwd)
+  );
+  ipcMain.handle(
     'termind:ai:resolveApproval',
     (_e, runId: string, toolCallId: string, approved: boolean, editedCommand?: string) =>
       aiOrchestrator.resolveApproval(runId, toolCallId, approved, editedCommand)

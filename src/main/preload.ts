@@ -142,6 +142,8 @@ const api: TermindApi = {
     ipcRenderer.invoke('termind:ai:clearConversation', conversationId),
   aiSendPrompt: (sessionId, conversationId, prompt, currentCwd) =>
     ipcRenderer.invoke('termind:ai:sendPrompt', sessionId, conversationId, prompt, currentCwd),
+  aiRetry: (sessionId, conversationId, currentCwd) =>
+    ipcRenderer.invoke('termind:ai:retry', sessionId, conversationId, currentCwd),
   aiResolveApproval: (runId, toolCallId, approved, editedCommand) =>
     ipcRenderer.invoke('termind:ai:resolveApproval', runId, toolCallId, approved, editedCommand),
 

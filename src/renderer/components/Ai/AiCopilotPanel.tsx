@@ -10,6 +10,7 @@ import {
   History,
   Loader2,
   MessageSquarePlus,
+  RotateCcw,
   Send,
   Settings2,
   ShieldAlert,
@@ -46,6 +47,7 @@ interface AiCopilotPanelProps {
   onChangeAutonomy: (mode: AiAutonomyMode) => void;
   onOpenSettings: () => void;
   onSendPrompt: (prompt: string) => void;
+  onRetry: () => void;
   onResolveApproval: (
     runId: string,
     toolCallId: string,
@@ -268,6 +270,7 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
   onChangeAutonomy,
   onOpenSettings,
   onSendPrompt,
+  onRetry,
   onResolveApproval,
   onClearHistory,
   onOpenLogs,
@@ -583,7 +586,9 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
             </div>
           </div>
         ) : (
-          messages.map((msg) => (
+          messages.map((msg, idx) => {
+            const isLastMessage = idx === messages.length - 1;
+            return (
             <div key={msg.id} className="ai-msg">
               {msg.role === 'user' ? (
                 <div className="ai-bubble user">{msg.content}</div>
@@ -631,7 +636,18 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
                           <span style={{ fontSize: 11.5, color: 'var(--crit)' }}>
                             Trace complète disponible dans les journaux
                           </span>
-                          <div style={{ display: 'flex', gap: 5 }}>
+                          <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                            {isLastMessage && (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-ai"
+                                disabled={isRunning}
+                                onClick={onRetry}
+                                title="Relancer la dernière requête IA sans ré-exécuter les outils déjà terminés"
+                              >
+                                <RotateCcw size={12} /> Réessayer
+                              </button>
+                            )}
                             <button type="button" className="btn btn-sm" onClick={onOpenLogs}>
                               Voir logs
                             </button>
@@ -646,7 +662,8 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
                 </>
               )}
             </div>
-          ))
+            );
+          })
         )}
       </div>
 

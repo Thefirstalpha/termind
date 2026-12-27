@@ -638,6 +638,11 @@ export interface TermindApi {
     prompt: string,
     currentCwd?: string
   ) => Promise<{ runId: string; conversationId: string; userMessage: AiMessage; summary: AiConversationSummary }>;
+  aiRetry: (
+    sessionId: string,
+    conversationId: string,
+    currentCwd?: string
+  ) => Promise<{ runId: string; conversationId: string; summary: AiConversationSummary }>;
   aiResolveApproval: (runId: string, toolCallId: string, approved: boolean, editedCommand?: string) => Promise<void>;
 
   // Logs & Audit
