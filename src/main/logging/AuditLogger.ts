@@ -35,8 +35,27 @@ const RETENTION_DAYS = 14;
 function redactSecrets(text: string): string {
   return text
     .replace(/(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)[\s\S]*?(-----END [A-Z0-9 ]*PRIVATE KEY-----)/g, '$1\n[REDACTED_PRIVATE_KEY]\n$2')
+    .replace(/([?&](?:key|api_key|apikey|token)=)[^&\s"',}]+/gi, '$1[REDACTED]')
     .replace(/(\b(?:sk|sk-ant|AIza)[A-Za-z0-9_-]{16,})\b/g, (m) => `${m.slice(0, 6)}...[REDACTED]`)
+    .replace(/\b(AQ\.[A-Za-z0-9._-]{20,})\b/g, (m) => `${m.slice(0, 6)}...[REDACTED]`)
     .replace(/(Authorization["']?\s*[:=]\s*["']?Bearer\s+)[^\s"',}]+/gi, '$1[REDACTED]');
+}
+
+function redactMeta(value: unknown): unknown {
+  if (typeof value === 'string') return redactSecrets(value);
+  if (Array.isArray(value)) return value.map(redactMeta);
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (/^(apiKey|password|passphrase|secret|authorization|x-goog-api-key|x-api-key)$/i.test(k)) {
+        out[k] = '[REDACTED]';
+      } else {
+        out[k] = redactMeta(v);
+      }
+    }
+    return out;
+  }
+  return value;
 }
 
 export function extractErrorDetail(
@@ -158,7 +177,7 @@ export class AuditLogger {
           }
         : undefined,
       errorDetail: input.errorDetail,
-      meta: input.meta,
+      meta: input.meta ? (redactMeta(input.meta) as Record<string, unknown>) : undefined,
     };
 
     this.entries.push(entry);

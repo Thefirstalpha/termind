@@ -45,12 +45,14 @@ interface ModelTurnResult {
     name: string;
     args: Record<string, unknown>;
   }>;
+  rawGeminiParts?: unknown[];
 }
 
 interface InternalHistoryItem {
   role: 'user' | 'assistant' | 'tool';
   content: string;
   toolCalls?: Array<{ id: string; name: string; args: Record<string, unknown> }>;
+  rawGeminiParts?: unknown[];
   toolCallId?: string;
   toolName?: string;
 }
@@ -392,7 +394,11 @@ export class AiOrchestrator {
         }
 
         if (turn.toolCalls.length === 0) {
-          mHistory.push({ role: 'assistant', content: turn.text || '' });
+          mHistory.push({
+            role: 'assistant',
+            content: turn.text || '',
+            rawGeminiParts: turn.rawGeminiParts,
+          });
           assistantMsg.isStreaming = false;
           this.emit({ sessionId, runId, type: 'message_update', message: { ...assistantMsg } });
           this.emit({ sessionId, runId, type: 'run_complete', message: { ...assistantMsg } });
@@ -403,6 +409,7 @@ export class AiOrchestrator {
           role: 'assistant',
           content: turn.text || '',
           toolCalls: turn.toolCalls,
+          rawGeminiParts: turn.rawGeminiParts,
         });
 
         for (const call of turn.toolCalls) {
@@ -892,19 +899,30 @@ export class AiOrchestrator {
     if (!config.apiKey) throw new Error('Clé API Google Gemini manquante (ouvrez les paramètres IA).');
     const base = (config.baseUrl || 'https://generativelanguage.googleapis.com').replace(/\/$/, '');
     const model = config.model || 'gemini-2.5-flash';
-    const endpoint = `${base}/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(config.apiKey)}`;
+    // Pass API key via official x-goog-api-key header (never in URL query string / logs)
+    const endpoint = `${base}/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
     const contents: Array<{ role: 'user' | 'model'; parts: unknown[] }> = [];
     for (const item of history) {
       if (item.role === 'user') {
         contents.push({ role: 'user', parts: [{ text: item.content }] });
       } else if (item.role === 'assistant') {
-        const parts: unknown[] = [];
-        if (item.content) parts.push({ text: item.content });
-        for (const tc of item.toolCalls ?? []) {
-          parts.push({ functionCall: { name: tc.name, args: tc.args } });
+        // Preserve raw Gemini parts verbatim (keeps thoughtSignature / thought parts required by Gemini 2.5+ & 3.x!)
+        if (item.rawGeminiParts && item.rawGeminiParts.length > 0) {
+          contents.push({ role: 'model', parts: item.rawGeminiParts });
+        } else {
+          const parts: unknown[] = [];
+          if (item.content) parts.push({ text: item.content });
+          for (const tc of item.toolCalls ?? []) {
+            parts.push({
+              functionCall: { name: tc.name, args: tc.args },
+              thoughtSignature: 'skip_thought_signature_validator',
+            });
+          }
+          if (parts.length > 0) {
+            contents.push({ role: 'model', parts });
+          }
         }
-        contents.push({ role: 'model', parts });
       } else if (item.role === 'tool') {
         const part = {
           functionResponse: {
@@ -913,7 +931,7 @@ export class AiOrchestrator {
           },
         };
         const prev = contents[contents.length - 1];
-        if (prev && prev.role === 'user') {
+        if (prev && prev.role === 'user' && !('text' in ((prev.parts[0] as Record<string, unknown>) || {}))) {
           prev.parts.push(part);
         } else {
           contents.push({ role: 'user', parts: [part] });
@@ -923,7 +941,10 @@ export class AiOrchestrator {
 
     const res = await fetch(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': config.apiKey,
+      },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: systemPrompt }] },
         contents,
@@ -951,6 +972,9 @@ export class AiOrchestrator {
         content?: {
           parts?: Array<{
             text?: string;
+            thought?: boolean;
+            thoughtSignature?: string;
+            thought_signature?: string;
             functionCall?: { name: string; args?: Record<string, unknown> };
           }>;
         };
@@ -960,7 +984,8 @@ export class AiOrchestrator {
     const textParts: string[] = [];
     const toolCalls: ModelTurnResult['toolCalls'] = [];
     for (const p of parts) {
-      if (p.text) textParts.push(p.text);
+      // Do not echo hidden thought blocks into visible chat content, while preserving them in rawGeminiParts
+      if (p.text && !p.thought) textParts.push(p.text);
       if (p.functionCall) {
         toolCalls.push({
           id: crypto.randomUUID(),
@@ -969,7 +994,11 @@ export class AiOrchestrator {
         });
       }
     }
-    return { text: textParts.join('\n'), toolCalls };
+    return {
+      text: textParts.join('\n'),
+      toolCalls,
+      rawGeminiParts: parts.length > 0 ? parts : undefined,
+    };
   }
 
   private async callOllama(
