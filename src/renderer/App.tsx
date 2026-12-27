@@ -1352,6 +1352,22 @@ export const App: React.FC = () => {
               const latestError = [...logs].reverse().find((l) => l.level === 'error');
               openLogsAt(latestError?.id ?? null);
             }}
+            onInsertInTerminal={(cmd) => {
+              const st = sessionStateMap[activeSession.sessionId];
+              const targetTerm =
+                st?.tabs.find((t) => t.kind === 'terminal' && t.id === st.activeTabId) ||
+                st?.tabs.find((t) => t.kind === 'terminal');
+              if (targetTerm) {
+                setLogsOpen(false);
+                updateSessionState(activeSession.sessionId, (cur) => ({
+                  ...cur,
+                  activeView: 'terminal',
+                  activeTabId: targetTerm.id,
+                }));
+                void window.termind.writeTerminal(activeSession.sessionId, targetTerm.id, cmd);
+                notify('Commande insérée dans le terminal (appuyez sur Entrée pour exécuter).', 'info');
+              }
+            }}
             onClose={() => setAiOpen(false)}
           />
         )}

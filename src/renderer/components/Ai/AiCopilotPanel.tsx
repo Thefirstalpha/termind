@@ -21,6 +21,7 @@ import type {
   AiMessage,
   AiToolCallRecord,
 } from '../../../shared/types';
+import { AiMarkdown } from './AiMarkdown';
 
 interface AiCopilotPanelProps {
   sessionId: string;
@@ -40,6 +41,7 @@ interface AiCopilotPanelProps {
   ) => void;
   onClearHistory: () => void;
   onOpenLogs: () => void;
+  onInsertInTerminal: (command: string) => void;
   onClose: () => void;
 }
 
@@ -49,43 +51,6 @@ const QUICK_PROMPTS = [
   'Y a-t-il des services systemd en échec ? Analyse les logs et propose une correction.',
   'Vérifie les conteneurs Docker et leurs performances.',
 ];
-
-function renderSimpleMarkdown(text: string): React.ReactNode {
-  const parts = text.split(/(```[\s\S]*?```)/g);
-  return parts.map((segment, idx) => {
-    if (segment.startsWith('```') && segment.endsWith('```')) {
-      const inner = segment.replace(/^```[a-zA-Z0-9_-]*\n?/, '').replace(/```$/, '');
-      return (
-        <pre key={idx}>
-          <code>{inner}</code>
-        </pre>
-      );
-    }
-    // Inline code and bold
-    const lines = segment.split('\n');
-    return (
-      <div key={idx} style={{ whiteSpace: 'pre-wrap' }}>
-        {lines.map((line, lIdx) => {
-          const tokens = line.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
-          return (
-            <React.Fragment key={lIdx}>
-              {tokens.map((tok, tIdx) => {
-                if (tok.startsWith('`') && tok.endsWith('`')) {
-                  return <code key={tIdx}>{tok.slice(1, -1)}</code>;
-                }
-                if (tok.startsWith('**') && tok.endsWith('**')) {
-                  return <strong key={tIdx}>{tok.slice(2, -2)}</strong>;
-                }
-                return <React.Fragment key={tIdx}>{tok}</React.Fragment>;
-              })}
-              {lIdx < lines.length - 1 && <br />}
-            </React.Fragment>
-          );
-        })}
-      </div>
-    );
-  });
-}
 
 const ToolCallCard: React.FC<{
   tc: AiToolCallRecord;
@@ -285,6 +250,7 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
   onResolveApproval,
   onClearHistory,
   onOpenLogs,
+  onInsertInTerminal,
   onClose,
 }) => {
   const [input, setInput] = useState('');
@@ -430,7 +396,10 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
                   {(msg.content || msg.isStreaming || msg.error) && (
                     <div className="ai-bubble assistant">
                       {msg.content ? (
-                        renderSimpleMarkdown(msg.content)
+                        <AiMarkdown
+                          content={msg.content}
+                          onInsertInTerminal={onInsertInTerminal}
+                        />
                       ) : msg.isStreaming ? (
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--text-secondary)' }}>
                           <Loader2 size={13} className="spin" /> Analyse du serveur en cours...
