@@ -54,6 +54,7 @@ import { AiCopilotPanel } from './components/Ai/AiCopilotPanel';
 import { MacroDrawer } from './components/Macros/MacroDrawer';
 import { MacroModal } from './components/Macros/MacroModal';
 import { ProfileModal } from './components/Modals/ProfileModal';
+import { SshConfigModal } from './components/Modals/SshConfigModal';
 import { AgentModal } from './components/Modals/AgentModal';
 import { AiSettingsModal } from './components/Modals/AiSettingsModal';
 import { ConfirmDialog } from './components/Modals/ConfirmDialog';
@@ -136,8 +137,10 @@ export const App: React.FC = () => {
 
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [profileModalTab, setProfileModalTab] = useState<'connection' | 'environments'>('connection');
+  const [profileModalDefaultSshConfig, setProfileModalDefaultSshConfig] = useState(false);
   const [editingProfile, setEditingProfile] = useState<ServerProfile | null>(null);
   const [deleteProfileTarget, setDeleteProfileTarget] = useState<ServerProfile | null>(null);
+  const [sshConfigModalOpen, setSshConfigModalOpen] = useState(false);
 
   const [macros, setMacros] = useState<MacroShortcut[]>([]);
   const [macroDrawerOpen, setMacroDrawerOpen] = useState(false);
@@ -975,11 +978,14 @@ export const App: React.FC = () => {
           onNewProfile={() => {
             setEditingProfile(null);
             setProfileModalTab('connection');
+            setProfileModalDefaultSshConfig(false);
             setProfileModalOpen(true);
           }}
+          onOpenSshConfig={() => setSshConfigModalOpen(true)}
           onEditProfile={(p, initialTab = 'connection') => {
             setEditingProfile(p);
             setProfileModalTab(initialTab);
+            setProfileModalDefaultSshConfig(p.source === 'ssh_config');
             setProfileModalOpen(true);
           }}
           onDeleteProfile={(p) => setDeleteProfileTarget(p)}
@@ -1511,14 +1517,39 @@ export const App: React.FC = () => {
         open={profileModalOpen}
         editing={editingProfile}
         initialTab={profileModalTab}
+        defaultSaveToSshConfig={profileModalDefaultSshConfig}
         onClose={() => setProfileModalOpen(false)}
         onSaved={(saved) => {
-          setProfiles((prev) => {
-            const exists = prev.some((p) => p.id === saved.id);
-            return exists ? prev.map((p) => (p.id === saved.id ? saved : p)) : [...prev, saved];
-          });
-          notify(`Profil enregistré : ${saved.name}`, 'ok');
+          void window.termind.listProfiles().then(setProfiles);
+          notify(
+            saved.source === 'ssh_config'
+              ? `Enregistré dans ~/.ssh/config : ${saved.name} (Host ${saved.sshHostAlias})`
+              : `Profil enregistré : ${saved.name}`,
+            'ok'
+          );
         }}
+      />
+
+      <SshConfigModal
+        open={sshConfigModalOpen}
+        onClose={() => setSshConfigModalOpen(false)}
+        onSyncedProfiles={setProfiles}
+        onAddHostInSshConfig={() => {
+          setEditingProfile(null);
+          setProfileModalTab('connection');
+          setProfileModalDefaultSshConfig(true);
+          setProfileModalOpen(true);
+        }}
+        onEditHostAlias={(alias) => {
+          const found = profiles.find((p) => p.source === 'ssh_config' && p.sshHostAlias === alias);
+          if (found) {
+            setEditingProfile(found);
+            setProfileModalTab('connection');
+            setProfileModalDefaultSshConfig(true);
+            setProfileModalOpen(true);
+          }
+        }}
+        onNotify={notify}
       />
 
       <MacroDrawer
@@ -1607,10 +1638,16 @@ export const App: React.FC = () => {
       <ConfirmDialog
         open={deleteProfileTarget !== null}
         danger
-        title="Supprimer le profil serveur"
+        title={
+          deleteProfileTarget?.source === 'ssh_config'
+            ? 'Retirer de ~/.ssh/config'
+            : 'Supprimer le profil serveur'
+        }
         message={
           deleteProfileTarget
-            ? `Supprimer définitivement le profil "${deleteProfileTarget.name}" (${deleteProfileTarget.host}) et ses identifiants enregistrés ?`
+            ? deleteProfileTarget.source === 'ssh_config'
+              ? `Supprimer le bloc "Host ${deleteProfileTarget.sshHostAlias}" (${deleteProfileTarget.name}) de votre fichier ~/.ssh/config ? (Une sauvegarde ~/.ssh/config.termind.bak est conservée.)`
+              : `Supprimer définitivement le profil "${deleteProfileTarget.name}" (${deleteProfileTarget.host}) et ses identifiants enregistrés ?`
             : ''
         }
         confirmLabel="Supprimer"

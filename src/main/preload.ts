@@ -30,11 +30,13 @@ const api: TermindApi = {
   windowClose: () => ipcRenderer.invoke('termind:window:close'),
   windowIsMaximized: () => ipcRenderer.invoke('termind:window:isMaximized'),
 
-  // Profiles
+  // Profiles & ~/.ssh/config
   listProfiles: () => ipcRenderer.invoke('termind:profiles:list'),
   saveProfile: (payload: ServerProfileSavePayload) => ipcRenderer.invoke('termind:profiles:save', payload),
   deleteProfile: (id: string) => ipcRenderer.invoke('termind:profiles:delete', id),
   pickKeyFile: () => ipcRenderer.invoke('termind:profiles:pickKeyFile'),
+  getSshConfigState: () => ipcRenderer.invoke('termind:sshConfig:get'),
+  saveRawSshConfig: (content: string) => ipcRenderer.invoke('termind:sshConfig:saveRaw', content),
 
   // Sessions
   connectSession: (profileId: string, environmentId?: string) =>

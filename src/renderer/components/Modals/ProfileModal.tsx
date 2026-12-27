@@ -13,6 +13,7 @@ interface ProfileModalProps {
   open: boolean;
   editing: ServerProfile | null;
   initialTab?: 'connection' | 'environments';
+  defaultSaveToSshConfig?: boolean;
   onClose: () => void;
   onSaved: (profile: ServerProfile) => void;
 }
@@ -92,6 +93,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   open,
   editing,
   initialTab = 'connection',
+  defaultSaveToSshConfig = false,
   onClose,
   onSaved,
 }) => {
@@ -110,6 +112,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [group, setGroup] = useState('Production');
   const [color, setColor] = useState(SWATCHES[0]);
   const [telemetryMode, setTelemetryMode] = useState<TelemetryPreference>('auto');
+  const [saveToSshConfig, setSaveToSshConfig] = useState(false);
+  const [sshHostAlias, setSshHostAlias] = useState('');
 
   const [environments, setEnvironments] = useState<EnvDraft[]>([]);
   const [selectedEnvId, setSelectedEnvId] = useState<string | null>(null);
@@ -132,6 +136,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         setGroup(editing.group || 'Serveurs');
         setColor(editing.color || SWATCHES[0]);
         setTelemetryMode(editing.telemetryMode || 'auto');
+        setSaveToSshConfig(editing.source === 'ssh_config');
+        setSshHostAlias(editing.sshHostAlias || '');
         const drafts = (editing.environments ?? []).map(envToDraft);
         setEnvironments(drafts);
         setSelectedEnvId(drafts[0]?.id ?? null);
@@ -140,19 +146,21 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         setHost('');
         setPort('22');
         setUsername('root');
-        setAuthType('password');
+        setAuthType(defaultSaveToSshConfig ? 'privateKey' : 'password');
         setPassword('');
         setPrivateKeyPath('');
         setPassphrase('');
-        setGroup('Production');
+        setGroup(defaultSaveToSshConfig ? '~/.ssh/config' : 'Production');
         setColor(SWATCHES[0]);
         setTelemetryMode('auto');
+        setSaveToSshConfig(defaultSaveToSshConfig);
+        setSshHostAlias('');
         setEnvironments([]);
         setSelectedEnvId(null);
       }
       setError('');
     }
-  }, [open, editing, initialTab]);
+  }, [open, editing, initialTab, defaultSaveToSshConfig]);
 
   useEffect(() => {
     const dlg = dialogRef.current;
@@ -233,7 +241,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
       const payload: ServerProfileSavePayload = {
         id: editing?.id,
-        name: name.trim() || `${username.trim() || 'root'}@${host.trim()}`,
+        name: name.trim() || sshHostAlias.trim() || `${username.trim() || 'root'}@${host.trim()}`,
         host: host.trim(),
         port: Number.parseInt(port, 10) || 22,
         username: username.trim() || 'root',
@@ -241,10 +249,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         password: password || undefined,
         privateKeyPath: privateKeyPath || undefined,
         passphrase: passphrase || undefined,
-        group: group.trim() || 'Serveurs',
+        group: group.trim() || (saveToSshConfig ? '~/.ssh/config' : 'Serveurs'),
         color,
         telemetryMode,
         environments: builtEnvs,
+        saveToSshConfig,
+        sshHostAlias: saveToSshConfig ? sshHostAlias.trim() || undefined : undefined,
+        previousSshHostAlias: editing?.source === 'ssh_config' ? editing.sshHostAlias : undefined,
         isDemo: editing?.isDemo,
       };
       const saved = await window.termind.saveProfile(payload);
@@ -316,11 +327,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           {tab === 'connection' ? (
             <div className="form-grid">
               <div className="field">
-                <label htmlFor="prof-name">Nom du serveur</label>
+                <label htmlFor="prof-name">
+                  Nom affiché (personnalisé) {saveToSshConfig ? '— # termind:name' : ''}
+                </label>
                 <input
                   id="prof-name"
                   className="input-box"
-                  placeholder="ex: prod-api-01"
+                  placeholder="ex: Production API Paris"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   autoFocus
@@ -332,11 +345,68 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 <input
                   id="prof-group"
                   className="input-box"
-                  placeholder="Production, Homelab, Staging..."
+                  placeholder="Production, Homelab, ~/.ssh/config..."
                   value={group}
                   onChange={(e) => setGroup(e.target.value)}
                 />
               </div>
+
+              {!editing?.isDemo && (
+                <div
+                  className="field full"
+                  style={{
+                    padding: '9px 11px',
+                    borderRadius: 8,
+                    background: saveToSshConfig ? 'rgba(34, 211, 238, 0.08)' : 'var(--bg-card)',
+                    border: `1px solid ${saveToSshConfig ? 'rgba(34, 211, 238, 0.35)' : 'var(--border)'}`,
+                    gap: 8,
+                  }}
+                >
+                  <label
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 7,
+                      cursor: 'pointer',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={saveToSshConfig}
+                      disabled={editing?.source === 'ssh_config'}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setSaveToSshConfig(checked);
+                        if (checked && !sshHostAlias && name) {
+                          setSshHostAlias(
+                            name
+                              .toLowerCase()
+                              .replace(/[^a-z0-9._-]+/g, '-')
+                              .replace(/^-+|-+$/g, '')
+                          );
+                        }
+                      }}
+                    />
+                    <span>
+                      Synchroniser dans <code>~/.ssh/config</code> (compatible <code>ssh &lt;alias&gt;</code>)
+                    </span>
+                  </label>
+
+                  {saveToSshConfig && (
+                    <div className="field">
+                      <label htmlFor="prof-ssh-alias">Alias OpenSSH (ligne Host)</label>
+                      <input
+                        id="prof-ssh-alias"
+                        className="input-box mono"
+                        placeholder="ex: prod-api (utilisé pour: ssh prod-api)"
+                        value={sshHostAlias}
+                        onChange={(e) => setSshHostAlias(e.target.value)}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="field">
                 <label htmlFor="prof-host">Hôte / Adresse IP *</label>

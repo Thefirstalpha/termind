@@ -4,6 +4,7 @@ import {
   ChevronRight,
   CornerDownRight,
   Edit3,
+  KeyRound,
   Layers,
   Plus,
   Search,
@@ -28,6 +29,7 @@ interface ServerSidebarProps {
   onConnectProfile: (profile: ServerProfile, environmentId?: string) => void;
   onSelectSession: (sessionId: string) => void;
   onNewProfile: () => void;
+  onOpenSshConfig: () => void;
   onEditProfile: (profile: ServerProfile, initialTab?: 'connection' | 'environments') => void;
   onDeleteProfile: (profile: ServerProfile) => void;
 }
@@ -41,6 +43,7 @@ export const ServerSidebar: React.FC<ServerSidebarProps> = ({
   onConnectProfile,
   onSelectSession,
   onNewProfile,
+  onOpenSshConfig,
   onEditProfile,
   onDeleteProfile,
 }) => {
@@ -153,6 +156,15 @@ export const ServerSidebar: React.FC<ServerSidebarProps> = ({
         <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
           <button
             type="button"
+            className="icon-btn"
+            onClick={onOpenSshConfig}
+            title="Ouvrir & synchroniser ~/.ssh/config"
+            aria-label="Configurer ~/.ssh/config"
+          >
+            <KeyRound size={14} color="var(--accent)" />
+          </button>
+          <button
+            type="button"
             className="btn btn-sm btn-primary"
             onClick={onNewProfile}
             title="Ajouter un serveur SSH"
@@ -245,9 +257,22 @@ export const ServerSidebar: React.FC<ServerSidebarProps> = ({
                               <Sparkles size={9} /> Démo
                             </span>
                           )}
+                          {p.source === 'ssh_config' && (
+                            <span
+                              className="badge badge-muted mono"
+                              style={{ fontSize: 9, padding: '1px 4px' }}
+                              title={`Issu de ${p.sshConfigFile || '~/.ssh/config'} (Host ${p.sshHostAlias})`}
+                            >
+                              .ssh
+                            </span>
+                          )}
                         </div>
                         <div className="server-item-host trunc">
-                          {isConnecting ? 'Connexion...' : `${p.username}@${p.host}:${p.port}`}
+                          {isConnecting
+                            ? 'Connexion...'
+                            : p.source === 'ssh_config' && p.sshHostAlias && p.sshHostAlias !== p.name
+                              ? `${p.sshHostAlias} · ${p.username}@${p.host}:${p.port}`
+                              : `${p.username}@${p.host}:${p.port}`}
                         </div>
                       </div>
 

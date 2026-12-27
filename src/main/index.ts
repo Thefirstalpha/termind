@@ -78,18 +78,51 @@ function registerIpcHandlers(): void {
   ipcMain.handle('termind:window:close', () => mainWindow?.close());
   ipcMain.handle('termind:window:isMaximized', () => mainWindow?.isMaximized() ?? false);
 
-  // Profiles
+  // Profiles & ~/.ssh/config
   ipcMain.handle('termind:profiles:list', () => store.listProfiles());
-  ipcMain.handle('termind:profiles:save', (_e, payload: ServerProfileSavePayload) =>
-    store.saveProfile(payload)
-  );
-  ipcMain.handle('termind:profiles:delete', (_e, id: string) => store.deleteProfile(id));
+  ipcMain.handle('termind:profiles:save', (_e, payload: ServerProfileSavePayload) => {
+    const saved = store.saveProfile(payload);
+    if (saved.source === 'ssh_config') {
+      auditLogger.log({
+        level: 'info',
+        category: 'ssh',
+        source: 'user',
+        title: `~/.ssh/config mis à jour : Host ${saved.sshHostAlias}`,
+        message: `Hôte "${saved.name}" (${saved.username}@${saved.host}:${saved.port}) synchronisé dans ${saved.sshConfigFile || '~/.ssh/config'}.`,
+      });
+    }
+    return saved;
+  });
+  ipcMain.handle('termind:profiles:delete', (_e, id: string) => {
+    store.deleteProfile(id);
+    if (id.startsWith('ssh-config:')) {
+      auditLogger.log({
+        level: 'info',
+        category: 'ssh',
+        source: 'user',
+        title: `~/.ssh/config : bloc supprimé (${id.slice('ssh-config:'.length)})`,
+        message: `Le bloc Host ${id.slice('ssh-config:'.length)} a été retiré de ~/.ssh/config.`,
+      });
+    }
+  });
   ipcMain.handle('termind:profiles:pickKeyFile', async () => {
     const res = await dialog.showOpenDialog(mainWindow!, {
       title: 'Sélectionner une clé privée SSH',
       properties: ['openFile', 'showHiddenFiles'],
     });
     return res.canceled ? null : res.filePaths[0] ?? null;
+  });
+  ipcMain.handle('termind:sshConfig:get', () => store.getSshConfigState());
+  ipcMain.handle('termind:sshConfig:saveRaw', (_e, content: string) => {
+    const res = store.saveRawSshConfig(content);
+    auditLogger.log({
+      level: 'info',
+      category: 'ssh',
+      source: 'user',
+      title: 'Fichier ~/.ssh/config enregistré manuellement',
+      message: `${res.state.hosts.length} hôte(s) détecté(s) dans ${res.state.path} (sauvegarde .termind.bak créée).`,
+    });
+    return res;
   });
 
   // Sessions

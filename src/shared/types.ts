@@ -12,6 +12,8 @@ export interface ServerEnvironment {
   defaultForProfile?: boolean;
 }
 
+export type ProfileSource = 'local' | 'ssh_config';
+
 export interface ServerProfile {
   id: string;
   name: string;
@@ -24,6 +26,9 @@ export interface ServerProfile {
   color: string;
   telemetryMode: TelemetryPreference;
   environments?: ServerEnvironment[];
+  source?: ProfileSource;
+  sshHostAlias?: string;
+  sshConfigFile?: string;
   isDemo?: boolean;
   hasPassword?: boolean;
   hasPassphrase?: boolean;
@@ -45,7 +50,31 @@ export interface ServerProfileSavePayload {
   color: string;
   telemetryMode: TelemetryPreference;
   environments?: ServerEnvironment[];
+  saveToSshConfig?: boolean;
+  sshHostAlias?: string;
+  previousSshHostAlias?: string;
   isDemo?: boolean;
+}
+
+export interface SshConfigHostEntry {
+  alias: string;
+  customName?: string;
+  customGroup?: string;
+  customColor?: string;
+  hostName: string;
+  user: string;
+  port: number;
+  identityFile?: string;
+  proxyJump?: string;
+  sourceFile: string;
+  readOnly?: boolean;
+}
+
+export interface SshConfigFileState {
+  path: string;
+  exists: boolean;
+  content: string;
+  hosts: SshConfigHostEntry[];
 }
 
 // --- Macros & Command Shortcuts ---
@@ -503,11 +532,13 @@ export interface TermindApi {
   windowClose: () => Promise<void>;
   windowIsMaximized: () => Promise<boolean>;
 
-  // Profiles
+  // Profiles & ~/.ssh/config
   listProfiles: () => Promise<ServerProfile[]>;
   saveProfile: (payload: ServerProfileSavePayload) => Promise<ServerProfile>;
   deleteProfile: (id: string) => Promise<void>;
   pickKeyFile: () => Promise<string | null>;
+  getSshConfigState: () => Promise<SshConfigFileState>;
+  saveRawSshConfig: (content: string) => Promise<{ state: SshConfigFileState; profiles: ServerProfile[] }>;
 
   // Sessions
   connectSession: (profileId: string, environmentId?: string) => Promise<ActiveSessionInfo>;

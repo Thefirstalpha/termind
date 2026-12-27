@@ -13,7 +13,15 @@ import type {
   ServerEnvironment,
   ServerProfile,
   ServerProfileSavePayload,
+  SshConfigFileState,
 } from '../../shared/types';
+import {
+  deleteSshConfigHost,
+  readSshConfigState,
+  sanitizeSshAlias,
+  upsertSshConfigHost,
+  writeRawSshConfig,
+} from './sshConfig';
 
 export interface StoredAiConversation {
   id: string;
@@ -237,24 +245,74 @@ export class TermindStore {
     }
   }
 
-  // --- Profiles ---
+  // --- Profiles (local + live ~/.ssh/config merge) ---
+  public getSshConfigState(): SshConfigFileState {
+    return readSshConfigState();
+  }
+
+  public saveRawSshConfig(content: string): { state: SshConfigFileState; profiles: ServerProfile[] } {
+    const state = writeRawSshConfig(content);
+    return { state, profiles: this.listProfiles() };
+  }
+
   public listProfiles(): ServerProfile[] {
     const stored = this.readJson<StoredProfile[]>(this.profilesPath, []);
-    return stored.map((p) => ({
-      ...p,
-      hasPassword: this.hasSecret(`profile:${p.id}:password`),
-      hasPassphrase: this.hasSecret(`profile:${p.id}:passphrase`),
-    }));
+    const overlayById = new Map<string, StoredProfile>();
+    const localProfiles: ServerProfile[] = [];
+
+    for (const p of stored) {
+      if (p.id.startsWith('ssh-config:')) {
+        overlayById.set(p.id, p);
+      } else {
+        localProfiles.push({
+          ...p,
+          source: 'local',
+          hasPassword: this.hasSecret(`profile:${p.id}:password`),
+          hasPassphrase: this.hasSecret(`profile:${p.id}:passphrase`),
+        });
+      }
+    }
+
+    const sshState = readSshConfigState();
+    const sshProfiles: ServerProfile[] = sshState.hosts.map((h) => {
+      const id = `ssh-config:${h.alias}`;
+      const overlay = overlayById.get(id);
+      const hasPassword = this.hasSecret(`profile:${id}:password`);
+      const hasPassphrase = this.hasSecret(`profile:${id}:passphrase`);
+      const inferredAuth = h.identityFile
+        ? 'privateKey'
+        : overlay?.authType || (hasPassword ? 'password' : 'agent');
+
+      return {
+        id,
+        name: h.customName || h.alias,
+        host: h.hostName,
+        port: h.port,
+        username: h.user,
+        authType: inferredAuth,
+        privateKeyPath: h.identityFile || overlay?.privateKeyPath,
+        group: h.customGroup || overlay?.group || '~/.ssh/config',
+        color: h.customColor || overlay?.color || '#38bdf8',
+        telemetryMode: overlay?.telemetryMode || 'auto',
+        environments: overlay?.environments,
+        source: 'ssh_config',
+        sshHostAlias: h.alias,
+        sshConfigFile: h.sourceFile,
+        hasPassword,
+        hasPassphrase,
+        createdAt: overlay?.createdAt || 0,
+        lastConnectedAt: overlay?.lastConnectedAt,
+      };
+    });
+
+    return [...localProfiles, ...sshProfiles];
   }
 
   public getProfileWithSecrets(id: string): (ServerProfile & { password?: string; passphrase?: string }) | null {
-    const stored = this.readJson<StoredProfile[]>(this.profilesPath, []);
-    const found = stored.find((p) => p.id === id);
+    const found = this.listProfiles().find((p) => p.id === id);
     if (!found) return null;
     return {
       ...found,
-      hasPassword: this.hasSecret(`profile:${found.id}:password`),
-      hasPassphrase: this.hasSecret(`profile:${found.id}:passphrase`),
       password: this.getSecret(`profile:${found.id}:password`),
       passphrase: this.getSecret(`profile:${found.id}:passphrase`),
     };
@@ -262,8 +320,8 @@ export class TermindStore {
 
   public saveProfile(payload: ServerProfileSavePayload): ServerProfile {
     const stored = this.readJson<StoredProfile[]>(this.profilesPath, []);
-    const id = payload.id || crypto.randomUUID();
-    const existingIdx = stored.findIndex((p) => p.id === id);
+    const isSshConfigTarget =
+      Boolean(payload.saveToSshConfig) || Boolean(payload.id?.startsWith('ssh-config:'));
 
     const sanitizedEnvs: ServerEnvironment[] | undefined = Array.isArray(payload.environments)
       ? payload.environments
@@ -277,10 +335,98 @@ export class TermindStore {
             startupScript: e.startupScript?.trim() || undefined,
             defaultForProfile: Boolean(e.defaultForProfile),
           }))
-      : existingIdx >= 0
-        ? stored[existingIdx].environments
-        : undefined;
+      : undefined;
 
+    if (isSshConfigTarget) {
+      const alias = sanitizeSshAlias(
+        payload.sshHostAlias || payload.previousSshHostAlias || payload.name || payload.host
+      );
+      const prevAlias = payload.previousSshHostAlias
+        ? sanitizeSshAlias(payload.previousSshHostAlias)
+        : undefined;
+      const displayName = payload.name.trim() || alias;
+
+      upsertSshConfigHost({
+        alias,
+        previousAlias: prevAlias,
+        customName: displayName !== alias ? displayName : undefined,
+        customGroup:
+          payload.group.trim() && payload.group.trim() !== '~/.ssh/config'
+            ? payload.group.trim()
+            : undefined,
+        customColor: payload.color || undefined,
+        hostName: payload.host.trim(),
+        user: payload.username.trim() || 'root',
+        port: Number(payload.port) || 22,
+        identityFile:
+          payload.authType === 'privateKey' ? payload.privateKeyPath?.trim() : undefined,
+      });
+
+      const id = `ssh-config:${alias}`;
+      const prevId = prevAlias && prevAlias !== alias ? `ssh-config:${prevAlias}` : undefined;
+
+      // Migrate secrets & AI conversations if alias was renamed
+      if (prevId) {
+        const oldPass = this.getSecret(`profile:${prevId}:password`);
+        const oldPhrase = this.getSecret(`profile:${prevId}:passphrase`);
+        if (oldPass && !payload.password) this.setSecret(`profile:${id}:password`, oldPass);
+        if (oldPhrase && !payload.passphrase) this.setSecret(`profile:${id}:passphrase`, oldPhrase);
+        this.deleteSecret(`profile:${prevId}:password`);
+        this.deleteSecret(`profile:${prevId}:passphrase`);
+        const convs = this.readJson<StoredAiConversation[]>(this.aiConversationsPath, []);
+        let convChanged = false;
+        for (const c of convs) {
+          if (c.profileId === prevId) {
+            c.profileId = id;
+            convChanged = true;
+          }
+        }
+        if (convChanged) this.writeJson(this.aiConversationsPath, convs);
+      }
+
+      // If converting an existing local profile to ~/.ssh/config, clean up the old local record
+      const filteredStored = stored.filter(
+        (p) => p.id !== id && p.id !== prevId && (!payload.id || p.id !== payload.id)
+      );
+      const prevOverlay = stored.find((p) => p.id === id || (prevId && p.id === prevId));
+      const overlayRecord: StoredProfile = {
+        id,
+        name: displayName,
+        host: payload.host.trim(),
+        port: Number(payload.port) || 22,
+        username: payload.username.trim() || 'root',
+        authType: payload.authType,
+        privateKeyPath: payload.privateKeyPath?.trim() || undefined,
+        group: payload.group.trim() || '~/.ssh/config',
+        color: payload.color || '#38bdf8',
+        telemetryMode: payload.telemetryMode || prevOverlay?.telemetryMode || 'auto',
+        environments: sanitizedEnvs ?? prevOverlay?.environments,
+        source: 'ssh_config',
+        sshHostAlias: alias,
+        createdAt: prevOverlay?.createdAt || Date.now(),
+        lastConnectedAt: prevOverlay?.lastConnectedAt,
+      };
+      filteredStored.push(overlayRecord);
+      this.writeJson(this.profilesPath, filteredStored);
+
+      if (typeof payload.password === 'string' && payload.password.length > 0) {
+        this.setSecret(`profile:${id}:password`, payload.password);
+      }
+      if (typeof payload.passphrase === 'string' && payload.passphrase.length > 0) {
+        this.setSecret(`profile:${id}:passphrase`, payload.passphrase);
+      }
+
+      const fresh = this.listProfiles().find((p) => p.id === id);
+      if (fresh) return fresh;
+      return {
+        ...overlayRecord,
+        hasPassword: this.hasSecret(`profile:${id}:password`),
+        hasPassphrase: this.hasSecret(`profile:${id}:passphrase`),
+      };
+    }
+
+    const id = payload.id || crypto.randomUUID();
+    const existingIdx = stored.findIndex((p) => p.id === id);
     const record: StoredProfile = {
       id,
       name: payload.name.trim() || `${payload.username}@${payload.host}`,
@@ -292,7 +438,8 @@ export class TermindStore {
       group: payload.group.trim() || 'Serveurs',
       color: payload.color || '#38bdf8',
       telemetryMode: payload.telemetryMode || 'auto',
-      environments: sanitizedEnvs,
+      environments: sanitizedEnvs ?? (existingIdx >= 0 ? stored[existingIdx].environments : undefined),
+      source: 'local',
       isDemo: Boolean(payload.isDemo),
       createdAt: existingIdx >= 0 ? stored[existingIdx].createdAt : Date.now(),
       lastConnectedAt: existingIdx >= 0 ? stored[existingIdx].lastConnectedAt : undefined,
@@ -325,6 +472,12 @@ export class TermindStore {
     if (found) {
       found.telemetryMode = mode;
       this.writeJson(this.profilesPath, stored);
+    } else if (id.startsWith('ssh-config:')) {
+      const merged = this.listProfiles().find((p) => p.id === id);
+      if (merged) {
+        stored.push({ ...merged, telemetryMode: mode });
+        this.writeJson(this.profilesPath, stored);
+      }
     }
   }
 
@@ -334,10 +487,20 @@ export class TermindStore {
     if (found) {
       found.lastConnectedAt = Date.now();
       this.writeJson(this.profilesPath, stored);
+    } else if (id.startsWith('ssh-config:')) {
+      const merged = this.listProfiles().find((p) => p.id === id);
+      if (merged) {
+        stored.push({ ...merged, lastConnectedAt: Date.now() });
+        this.writeJson(this.profilesPath, stored);
+      }
     }
   }
 
   public deleteProfile(id: string): void {
+    if (id.startsWith('ssh-config:')) {
+      const alias = id.slice('ssh-config:'.length);
+      deleteSshConfigHost(alias);
+    }
     const stored = this.readJson<StoredProfile[]>(this.profilesPath, []);
     const filtered = stored.filter((p) => p.id !== id);
     this.writeJson(this.profilesPath, filtered);
