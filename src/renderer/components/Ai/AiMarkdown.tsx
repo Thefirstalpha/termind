@@ -20,7 +20,7 @@ const CodeBlock: React.FC<{
   const isShellLike = SHELL_LANGS.has(language.toLowerCase()) && cleanCode.length > 0 && cleanCode.length < 2000;
 
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(cleanCode);
+    await window.termind.clipboardWriteText(cleanCode);
     setCopied(true);
     setTimeout(() => setCopied(false), 1600);
   };

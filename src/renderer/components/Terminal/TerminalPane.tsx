@@ -93,6 +93,25 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       void window.termind.writeTerminal(sessionId, terminalId, data);
     });
 
+    const copySelection = () => {
+      const sel = term.getSelection();
+      if (sel) {
+        void window.termind.clipboardWriteText(sel);
+        term.clearSelection();
+        return true;
+      }
+      return false;
+    };
+
+    const pasteClipboard = () => {
+      void window.termind.clipboardReadText().then((txt) => {
+        if (txt) {
+          const normalized = txt.replace(/\r\n/g, '\r');
+          void window.termind.writeTerminal(sessionId, terminalId, normalized);
+        }
+      });
+    };
+
     term.attachCustomKeyEventHandler((ev) => {
       if (ev.type === 'keydown') {
         const k = ev.key.toLowerCase();
@@ -108,20 +127,35 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           setTimeout(() => searchInputRef.current?.focus(), 20);
           return false;
         }
-        if (ev.ctrlKey && ev.shiftKey && k === 'c') {
-          const sel = term.getSelection();
-          if (sel) void navigator.clipboard.writeText(sel);
-          return false;
+        // Smart Ctrl+C (Windows Terminal style): copy when text is selected, otherwise send SIGINT (^C)
+        if (ev.ctrlKey && !ev.altKey && k === 'c') {
+          if (ev.shiftKey || term.hasSelection()) {
+            ev.preventDefault();
+            copySelection();
+            return false;
+          }
+          return true;
         }
-        if (ev.ctrlKey && ev.shiftKey && k === 'v') {
-          void navigator.clipboard.readText().then((txt) => {
-            if (txt) void window.termind.writeTerminal(sessionId, terminalId, txt);
-          });
+        // Ctrl+V and Ctrl+Shift+V: paste reliably via Electron native clipboard (preventDefault avoids double paste)
+        if (ev.ctrlKey && !ev.altKey && k === 'v') {
+          ev.preventDefault();
+          pasteClipboard();
           return false;
         }
       }
       return true;
     });
+
+    // Right-click in terminal: copy selection if any, otherwise paste clipboard (Windows Terminal / MobaXterm style)
+    const onContextMenu = (ev: MouseEvent) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (!copySelection()) {
+        pasteClipboard();
+      }
+      term.focus();
+    };
+    el.addEventListener('contextmenu', onContextMenu);
 
     const unsubData = window.termind.onTerminalData((ev) => {
       if (ev.sessionId === sessionId && ev.terminalId === terminalId) {
@@ -139,6 +173,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     observer.observe(el);
 
     return () => {
+      el.removeEventListener('contextmenu', onContextMenu);
       observer.disconnect();
       unsubData();
       unsubExit();

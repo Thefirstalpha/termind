@@ -526,11 +526,13 @@ export interface SecurityAuditSnapshot {
 }
 
 export interface TermindApi {
-  // Window controls
+  // Window controls & clipboard
   windowMinimize: () => Promise<void>;
   windowMaximize: () => Promise<void>;
   windowClose: () => Promise<void>;
   windowIsMaximized: () => Promise<boolean>;
+  clipboardReadText: () => Promise<string>;
+  clipboardWriteText: (text: string) => Promise<void>;
 
   // Profiles & ~/.ssh/config
   listProfiles: () => Promise<ServerProfile[]>;

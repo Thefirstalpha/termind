@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -62,6 +62,26 @@ function createWindow(): void {
     return { action: 'deny' };
   });
 
+  // Native Copy/Cut/Paste/SelectAll context menu on AI bubbles, logs, inputs & editor
+  mainWindow.webContents.on('context-menu', (_event, params) => {
+    const items: Electron.MenuItemConstructorOptions[] = [];
+    if (params.selectionText) {
+      items.push({ role: 'copy', label: 'Copier' });
+    }
+    if (params.isEditable) {
+      if (params.selectionText) items.push({ role: 'cut', label: 'Couper' });
+      items.push({ role: 'paste', label: 'Coller' });
+      items.push({ type: 'separator' });
+      items.push({ role: 'selectAll', label: 'Tout sélectionner' });
+    } else if (items.length > 0) {
+      items.push({ type: 'separator' });
+      items.push({ role: 'selectAll', label: 'Tout sélectionner' });
+    }
+    if (items.length > 0 && mainWindow) {
+      Menu.buildFromTemplate(items).popup({ window: mainWindow });
+    }
+  });
+
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
@@ -77,6 +97,10 @@ function registerIpcHandlers(): void {
   });
   ipcMain.handle('termind:window:close', () => mainWindow?.close());
   ipcMain.handle('termind:window:isMaximized', () => mainWindow?.isMaximized() ?? false);
+  ipcMain.handle('termind:clipboard:readText', () => clipboard.readText());
+  ipcMain.handle('termind:clipboard:writeText', (_e, text: string) => {
+    clipboard.writeText(text);
+  });
 
   // Profiles & ~/.ssh/config
   ipcMain.handle('termind:profiles:list', () => store.listProfiles());

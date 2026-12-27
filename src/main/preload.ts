@@ -24,11 +24,13 @@ function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
 }
 
 const api: TermindApi = {
-  // Window
+  // Window & Clipboard
   windowMinimize: () => ipcRenderer.invoke('termind:window:minimize'),
   windowMaximize: () => ipcRenderer.invoke('termind:window:maximize'),
   windowClose: () => ipcRenderer.invoke('termind:window:close'),
   windowIsMaximized: () => ipcRenderer.invoke('termind:window:isMaximized'),
+  clipboardReadText: () => ipcRenderer.invoke('termind:clipboard:readText'),
+  clipboardWriteText: (text: string) => ipcRenderer.invoke('termind:clipboard:writeText', text),
 
   // Profiles & ~/.ssh/config
   listProfiles: () => ipcRenderer.invoke('termind:profiles:list'),
