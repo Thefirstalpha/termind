@@ -14,6 +14,8 @@ import type {
   ServerProfile,
   ServerProfileSavePayload,
   SshConfigFileState,
+  TerminalSecret,
+  TerminalSecretSavePayload,
 } from '../../shared/types';
 import {
   deleteSshConfigHost,
@@ -153,6 +155,7 @@ export class TermindStore {
   private secretsPath: string;
   private aiConfigPath: string;
   private macrosPath: string;
+  private terminalSecretsPath: string;
   private aiConversationsPath: string;
 
   constructor() {
@@ -162,6 +165,7 @@ export class TermindStore {
     this.secretsPath = path.join(this.dir, 'secrets.json');
     this.aiConfigPath = path.join(this.dir, 'ai-config.json');
     this.macrosPath = path.join(this.dir, 'macros.json');
+    this.terminalSecretsPath = path.join(this.dir, 'terminal-secrets.json');
     this.aiConversationsPath = path.join(this.dir, 'ai-conversations.json');
     this.ensureInitialized();
   }
@@ -186,6 +190,9 @@ export class TermindStore {
     }
     if (!fs.existsSync(this.macrosPath)) {
       this.writeJson(this.macrosPath, createDefaultMacros());
+    }
+    if (!fs.existsSync(this.terminalSecretsPath)) {
+      this.writeJson(this.terminalSecretsPath, []);
     }
     if (!fs.existsSync(this.aiConversationsPath)) {
       this.writeJson(this.aiConversationsPath, []);
@@ -607,6 +614,75 @@ export class TermindStore {
     if (found) {
       found.usageCount = (found.usageCount || 0) + 1;
       this.writeJson(this.macrosPath, list);
+    }
+  }
+
+  // --- Encrypted Terminal Password Vault ---
+  public listTerminalSecrets(): TerminalSecret[] {
+    const list = this.readJson<Omit<TerminalSecret, 'hasSecret'>[]>(this.terminalSecretsPath, []);
+    return list.map((item) => ({
+      ...item,
+      hasSecret: this.hasSecret(`terminal-secret:${item.id}`),
+    }));
+  }
+
+  public getTerminalSecretValue(id: string): { meta: TerminalSecret; value: string } | null {
+    const meta = this.listTerminalSecrets().find((s) => s.id === id);
+    if (!meta) return null;
+    const value = this.getSecret(`terminal-secret:${id}`);
+    if (value === undefined) return null;
+    return { meta, value };
+  }
+
+  public saveTerminalSecret(payload: TerminalSecretSavePayload): TerminalSecret {
+    const list = this.readJson<Omit<TerminalSecret, 'hasSecret'>[]>(this.terminalSecretsPath, []);
+    const id = payload.id || crypto.randomUUID();
+    const existingIdx = list.findIndex((s) => s.id === id);
+
+    const record: Omit<TerminalSecret, 'hasSecret'> = {
+      id,
+      name: payload.name.trim() || 'Mot de passe',
+      category: payload.category.trim() || 'sudo',
+      username: payload.username?.trim() || undefined,
+      shortcut: payload.shortcut?.trim() || undefined,
+      autoSubmit: Boolean(payload.autoSubmit),
+      scopeProfileId: payload.scopeProfileId?.trim() || undefined,
+      createdAt: existingIdx >= 0 ? list[existingIdx].createdAt : Date.now(),
+      usageCount: existingIdx >= 0 ? list[existingIdx].usageCount : 0,
+    };
+
+    if (existingIdx >= 0) {
+      list[existingIdx] = record;
+    } else {
+      list.push(record);
+    }
+    this.writeJson(this.terminalSecretsPath, list);
+
+    if (typeof payload.secretValue === 'string' && payload.secretValue.length > 0) {
+      this.setSecret(`terminal-secret:${id}`, payload.secretValue);
+    }
+
+    return {
+      ...record,
+      hasSecret: this.hasSecret(`terminal-secret:${id}`),
+    };
+  }
+
+  public deleteTerminalSecret(id: string): void {
+    const list = this.readJson<Omit<TerminalSecret, 'hasSecret'>[]>(this.terminalSecretsPath, []);
+    this.writeJson(
+      this.terminalSecretsPath,
+      list.filter((s) => s.id !== id)
+    );
+    this.deleteSecret(`terminal-secret:${id}`);
+  }
+
+  public recordTerminalSecretUsage(id: string): void {
+    const list = this.readJson<Omit<TerminalSecret, 'hasSecret'>[]>(this.terminalSecretsPath, []);
+    const found = list.find((s) => s.id === id);
+    if (found) {
+      found.usageCount = (found.usageCount || 0) + 1;
+      this.writeJson(this.terminalSecretsPath, list);
     }
   }
 

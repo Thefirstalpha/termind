@@ -12,6 +12,7 @@ import type {
   TerminalCwdEvent,
   TerminalDataEvent,
   TerminalExitEvent,
+  TerminalSecretSavePayload,
   TermindApi,
 } from '../shared/types';
 
@@ -51,6 +52,16 @@ const api: TermindApi = {
   saveMacro: (payload: MacroShortcutSavePayload) => ipcRenderer.invoke('termind:macros:save', payload),
   deleteMacro: (id: string) => ipcRenderer.invoke('termind:macros:delete', id),
   recordMacroUsage: (id: string) => ipcRenderer.invoke('termind:macros:usage', id),
+
+  // Encrypted Terminal Password Vault
+  listTerminalSecrets: () => ipcRenderer.invoke('termind:secrets:list'),
+  saveTerminalSecret: (payload: TerminalSecretSavePayload) =>
+    ipcRenderer.invoke('termind:secrets:save', payload),
+  deleteTerminalSecret: (id: string) => ipcRenderer.invoke('termind:secrets:delete', id),
+  injectTerminalSecret: (sessionId: string, terminalId: string, secretId: string) =>
+    ipcRenderer.invoke('termind:secrets:inject', sessionId, terminalId, secretId),
+  copyTerminalSecret: (secretId: string) =>
+    ipcRenderer.invoke('termind:secrets:copy', secretId),
 
   // Terminals
   openTerminal: (sessionId, cols, rows, initialCommand) =>

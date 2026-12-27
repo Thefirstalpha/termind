@@ -29,7 +29,8 @@ Dès le premier lancement, un **serveur Linux de démonstration interactif (`pro
 - **Gestionnaire de connexions SSH & Environnements** : profils regroupés par environnement, couleurs d'onglets, authentification par mot de passe (chiffré localement via `safeStorage`/DPAPI), clé privée (`Ed25519`/`RSA`) ou agent OpenSSH. Chaque serveur peut définir plusieurs **environnements de session** (dossier initial synchronisé avec SFTP, variables `export KEY=VALUE` et script de démarrage ex. `source .venv/bin/activate`, `conda activate`, `docker compose ps`).
 - **Intégration native `~/.ssh/config`** : découverte automatique des blocs `Host` (avec `Host *`, `IdentityFile`, `Include`), noms personnalisés compatibles OpenSSH via commentaires (`# termind:name=...`, `# termind:group=...`, `# termind:color=...`), mise à jour chirurgicale non destructive avec sauvegarde `.termind.bak` et éditeur brut intégré.
 - **Macros & Raccourcis de commandes (`Ctrl+Shift+M`)** : enregistrez des commandes simples ou scripts multi-lignes (globaux ou dédiés à un serveur), assignez-leur des raccourcis clavier personnalisés (`Ctrl+Alt+1`…) et choisissez l'exécution automatique ou l'insertion éditable dans le terminal.
-- **Terminal multi-onglets (`xterm.js`)** : sessions persistantes entre les changements de vues, recherche intégrée (`Ctrl+Shift+F`), copier/coller (`Ctrl+Shift+C`/`V`), redimensionnement PTY automatique.
+- **Coffre de mots de passe terminal (`Ctrl+Shift+P`)** : sauvegardez vos mots de passe (`sudo`, bases de données, passphrases SSH, tokens API) chiffrés localement par le trousseau OS (`safeStorage` / DPAPI), puis injectez-les silencieusement dans le terminal actif (ou via un raccourci clavier dédié) sans jamais exposer le secret en clair dans l'interface ni dans les journaux d'audit.
+- **Terminal multi-onglets, split multi-serveurs & redimensionnement (`xterm.js`)** : sessions persistantes entre les changements de vues, affichage de 2 terminaux côte à côte (y compris sur 2 serveurs distincts), panneaux redimensionnables (serveurs, SFTP, split, IA), recherche intégrée (`Ctrl+Shift+F`), copier/coller (`Ctrl+C`/`V` intelligent et clic droit), redimensionnement PTY automatique.
 - **Explorateur SFTP façon MobaXterm** : synchronisation bidirectionnelle **Terminal ↔ SFTP** (suivi automatique des `cd` via OSC 7 / prompt, et bouton `cd` vers le terminal), téléversement / glisser-déposer, téléchargement, création et suppression.
 - **Éditeur CodeMirror 6 intégré** : coloration syntaxique (Nginx, YAML, Dockerfile, Bash, Python, JSON, JS/TS, `.conf`/`.service`, SQL, Markdown) et sauvegarde directe `Ctrl+S` via SFTP.
 
@@ -89,7 +90,8 @@ pnpm start
 | :--- | :--- |
 | `Ctrl + Shift + A` | Afficher / masquer le panneau Copilote IA |
 | `Ctrl + Shift + M` | Ouvrir la palette de Macros & Raccourcis de commandes |
-| `Ctrl + Alt + 1..9` | Exécuter directement vos macros assignées à un raccourci clavier |
+| `Ctrl + Shift + P` | Ouvrir le Coffre de mots de passe terminal chiffré |
+| `Ctrl + Alt + 1..9` | Exécuter directement vos macros ou injecter vos mots de passe assignés à un raccourci |
 | `Ctrl + Shift + L` | Ouvrir / fermer la vue Journaux & Audit |
 | `Ctrl + Shift + F` | Rechercher dans le terminal actif |
 | `Ctrl + Shift + C` / `V` | Copier / coller dans le terminal |

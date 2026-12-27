@@ -10,6 +10,7 @@ import {
   FolderTree,
   Gauge,
   HardDrive,
+  KeyRound,
   Layers,
   ListChecks,
   Maximize2,
@@ -37,6 +38,7 @@ import type {
   ServerProfile,
   SftpEntry,
   SystemMetricsSnapshot,
+  TerminalSecret,
 } from '../shared/types';
 import {
   buildEnvironmentInitScript,
@@ -55,6 +57,7 @@ import { LogsViewer } from './components/Logs/LogsViewer';
 import { AiCopilotPanel } from './components/Ai/AiCopilotPanel';
 import { MacroDrawer } from './components/Macros/MacroDrawer';
 import { MacroModal } from './components/Macros/MacroModal';
+import { SecretModal } from './components/Macros/SecretModal';
 import { ProfileModal } from './components/Modals/ProfileModal';
 import { SshConfigModal } from './components/Modals/SshConfigModal';
 import { ResizeHandle } from './components/Common/ResizeHandle';
@@ -188,9 +191,15 @@ export const App: React.FC = () => {
 
   const [macros, setMacros] = useState<MacroShortcut[]>([]);
   const [macroDrawerOpen, setMacroDrawerOpen] = useState(false);
+  const [macroDrawerTab, setMacroDrawerTab] = useState<'macros' | 'secrets'>('macros');
   const [macroModalOpen, setMacroModalOpen] = useState(false);
   const [editingMacro, setEditingMacro] = useState<MacroShortcut | null>(null);
   const [deleteMacroTarget, setDeleteMacroTarget] = useState<MacroShortcut | null>(null);
+
+  const [terminalSecrets, setTerminalSecrets] = useState<TerminalSecret[]>([]);
+  const [secretModalOpen, setSecretModalOpen] = useState(false);
+  const [editingSecret, setEditingSecret] = useState<TerminalSecret | null>(null);
+  const [deleteSecretTarget, setDeleteSecretTarget] = useState<TerminalSecret | null>(null);
 
   const [isMaximized, setIsMaximized] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -228,6 +237,7 @@ export const App: React.FC = () => {
     void window.termind.windowIsMaximized().then(setIsMaximized);
     void window.termind.listLogs().then(setLogs);
     void window.termind.listMacros().then(setMacros);
+    void window.termind.listTerminalSecrets().then(setTerminalSecrets);
   }, []);
 
   // Capture renderer uncaught errors / unhandled promise rejections without truncation
@@ -539,22 +549,100 @@ export const App: React.FC = () => {
     [activeSessionId, activeSession, sessionStateMap, updateSessionState, notify]
   );
 
-  // Match custom macro shortcuts globally (Ctrl+Alt+1, etc.) + Ctrl+Shift+M
+  const handleInjectSecret = useCallback(
+    async (secret: TerminalSecret) => {
+      if (!activeSessionId || !activeSession) {
+        notify('Connectez-vous à un serveur pour injecter un mot de passe.', 'info');
+        return;
+      }
+      const st = sessionStateMap[activeSessionId];
+      if (!st) return;
+
+      const targetTerm =
+        st.tabs.find((t) => t.kind === 'terminal' && t.id === st.activeTabId) ||
+        st.tabs.find((t) => t.kind === 'terminal');
+
+      if (!targetTerm) {
+        notify('Aucun onglet terminal ouvert sur cette session.', 'info');
+        return;
+      }
+
+      try {
+        setLogsOpen(false);
+        updateSessionState(activeSessionId, (cur) => ({
+          ...cur,
+          activeView: 'terminal',
+          activeTabId: targetTerm.id,
+        }));
+        await window.termind.injectTerminalSecret(activeSessionId, targetTerm.id, secret.id);
+        setTerminalSecrets((prev) =>
+          prev.map((s) => (s.id === secret.id ? { ...s, usageCount: (s.usageCount || 0) + 1 } : s))
+        );
+        notify(
+          `Mot de passe injecté (••••••••) : ${secret.name}${secret.autoSubmit ? ' + Entrée' : ''}`,
+          'ok'
+        );
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err), 'error');
+      }
+    },
+    [activeSessionId, activeSession, sessionStateMap, updateSessionState, notify]
+  );
+
+  const handleCopySecret = useCallback(
+    async (secret: TerminalSecret) => {
+      try {
+        await window.termind.copyTerminalSecret(secret.id);
+        setTerminalSecrets((prev) =>
+          prev.map((s) => (s.id === secret.id ? { ...s, usageCount: (s.usageCount || 0) + 1 } : s))
+        );
+        notify(`Mot de passe copié dans le presse-papiers : ${secret.name}`, 'info');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err), 'error');
+      }
+    },
+    [notify]
+  );
+
+  // Match custom macro & password shortcuts globally (Ctrl+Alt+1, etc.) + Ctrl+Shift+M / Ctrl+Shift+P
   const runMacroRef = useRef(handleRunMacro);
   runMacroRef.current = handleRunMacro;
   const macrosRef = useRef(macros);
   macrosRef.current = macros;
+  const injectSecretRef = useRef(handleInjectSecret);
+  injectSecretRef.current = handleInjectSecret;
+  const secretsRef = useRef(terminalSecrets);
+  secretsRef.current = terminalSecrets;
   const activeSessionRef = useRef(activeSession);
   activeSessionRef.current = activeSession;
+  const macroDrawerOpenRef = useRef(macroDrawerOpen);
+  macroDrawerOpenRef.current = macroDrawerOpen;
+  const macroDrawerTabRef = useRef(macroDrawerTab);
+  macroDrawerTabRef.current = macroDrawerTab;
 
   useEffect(() => {
     const onMacroKey = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'm') {
         e.preventDefault();
-        setMacroDrawerOpen((prev) => !prev);
+        if (macroDrawerOpenRef.current && macroDrawerTabRef.current === 'macros') {
+          setMacroDrawerOpen(false);
+        } else {
+          setMacroDrawerTab('macros');
+          setMacroDrawerOpen(true);
+        }
         return;
       }
-      // Do not trigger macro shortcuts while a modal dialog is open or user is typing in a text input/textarea
+      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        if (macroDrawerOpenRef.current && macroDrawerTabRef.current === 'secrets') {
+          setMacroDrawerOpen(false);
+        } else {
+          setMacroDrawerTab('secrets');
+          setMacroDrawerOpen(true);
+        }
+        return;
+      }
+      // Do not trigger shortcuts while a modal dialog is open or user is typing in a text input/textarea
       if (document.querySelector('dialog[open]')) return;
       const target = e.target as HTMLElement | null;
       const inRegularInput =
@@ -569,14 +657,26 @@ export const App: React.FC = () => {
       const curSess = activeSessionRef.current;
       if (!curSess) return;
       // Prefer profile-scoped macro first, then global macro
-      const match =
+      const macroMatch =
         macrosRef.current.find(
           (m) => m.shortcut === combo && m.scopeProfileId === curSess.profileId
         ) || macrosRef.current.find((m) => m.shortcut === combo && !m.scopeProfileId);
 
-      if (match) {
+      if (macroMatch) {
         e.preventDefault();
-        runMacroRef.current(match);
+        runMacroRef.current(macroMatch);
+        return;
+      }
+
+      // Otherwise check DPAPI-encrypted terminal passwords (profile-scoped first, then global)
+      const secretMatch =
+        secretsRef.current.find(
+          (s) => s.shortcut === combo && s.scopeProfileId === curSess.profileId
+        ) || secretsRef.current.find((s) => s.shortcut === combo && !s.scopeProfileId);
+
+      if (secretMatch) {
+        e.preventDefault();
+        void injectSecretRef.current(secretMatch);
       }
     };
     window.addEventListener('keydown', onMacroKey, true);
@@ -1004,11 +1104,27 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="tb-pill"
-            onClick={() => setMacroDrawerOpen(true)}
+            onClick={() => {
+              setMacroDrawerTab('macros');
+              setMacroDrawerOpen(true);
+            }}
             title="Ouvrir la palette de Macros & Raccourcis de commandes (Ctrl+Shift+M)"
           >
             <Zap size={12} color="var(--warn)" />
             <span>Macros</span>
+          </button>
+
+          <button
+            type="button"
+            className="tb-pill"
+            onClick={() => {
+              setMacroDrawerTab('secrets');
+              setMacroDrawerOpen(true);
+            }}
+            title="Ouvrir le Coffre de mots de passe terminal chiffré (Ctrl+Shift+P)"
+          >
+            <KeyRound size={12} color="var(--accent)" />
+            <span>Coffre</span>
           </button>
 
           <button
@@ -1511,10 +1627,25 @@ export const App: React.FC = () => {
                               type="button"
                               className="btn btn-sm"
                               style={{ height: 24, padding: '0 7px', fontSize: 11 }}
-                              onClick={() => setMacroDrawerOpen(true)}
+                              onClick={() => {
+                                setMacroDrawerTab('macros');
+                                setMacroDrawerOpen(true);
+                              }}
                               title="Macros & Raccourcis (Ctrl+Shift+M)"
                             >
                               <Zap size={11} color="var(--warn)" /> Macros
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              style={{ height: 24, padding: '0 7px', fontSize: 11 }}
+                              onClick={() => {
+                                setMacroDrawerTab('secrets');
+                                setMacroDrawerOpen(true);
+                              }}
+                              title="Coffre de mots de passe terminal (Ctrl+Shift+P)"
+                            >
+                              <KeyRound size={11} color="var(--accent)" /> Coffre
                             </button>
                             <button
                               type="button"
@@ -1939,7 +2070,9 @@ export const App: React.FC = () => {
 
       <MacroDrawer
         open={macroDrawerOpen}
+        initialTab={macroDrawerTab}
         macros={macros}
+        secrets={terminalSecrets}
         profiles={profiles}
         activeProfileId={activeSession?.profileId ?? null}
         hasActiveSession={activeSession !== null}
@@ -1956,6 +2089,56 @@ export const App: React.FC = () => {
           setMacroModalOpen(true);
         }}
         onDeleteMacro={(m) => setDeleteMacroTarget(m)}
+        onInjectSecret={(s) => void handleInjectSecret(s)}
+        onCopySecret={(s) => void handleCopySecret(s)}
+        onCreateSecret={() => {
+          setMacroDrawerOpen(false);
+          setEditingSecret(null);
+          setSecretModalOpen(true);
+        }}
+        onEditSecret={(s) => {
+          setMacroDrawerOpen(false);
+          setEditingSecret(s);
+          setSecretModalOpen(true);
+        }}
+        onDeleteSecret={(s) => setDeleteSecretTarget(s)}
+      />
+
+      <SecretModal
+        open={secretModalOpen}
+        editing={editingSecret}
+        profiles={profiles}
+        existingSecrets={terminalSecrets}
+        existingMacros={macros}
+        defaultProfileId={activeSession?.profileId}
+        onClose={() => setSecretModalOpen(false)}
+        onSaved={(saved) => {
+          setTerminalSecrets((prev) => {
+            const exists = prev.some((s) => s.id === saved.id);
+            return exists ? prev.map((s) => (s.id === saved.id ? saved : s)) : [...prev, saved];
+          });
+          notify(`Mot de passe enregistré dans le coffre : ${saved.name}`, 'ok');
+        }}
+      />
+
+      <ConfirmDialog
+        open={deleteSecretTarget !== null}
+        danger
+        title="Supprimer le mot de passe"
+        message={
+          deleteSecretTarget
+            ? `Supprimer définitivement "${deleteSecretTarget.name}" du coffre chiffré ?`
+            : ''
+        }
+        confirmLabel="Supprimer"
+        onConfirm={async () => {
+          if (!deleteSecretTarget) return;
+          await window.termind.deleteTerminalSecret(deleteSecretTarget.id);
+          setTerminalSecrets((prev) => prev.filter((s) => s.id !== deleteSecretTarget.id));
+          notify(`Mot de passe supprimé : ${deleteSecretTarget.name}`, 'info');
+          setDeleteSecretTarget(null);
+        }}
+        onCancel={() => setDeleteSecretTarget(null)}
       />
 
       <MacroModal

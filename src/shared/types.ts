@@ -102,6 +102,31 @@ export interface MacroShortcutSavePayload {
   scopeProfileId?: string;
 }
 
+// --- Encrypted Terminal Password Vault ---
+export interface TerminalSecret {
+  id: string;
+  name: string;
+  category: string;
+  username?: string;
+  shortcut?: string;
+  autoSubmit: boolean;
+  scopeProfileId?: string;
+  hasSecret: boolean;
+  createdAt: number;
+  usageCount: number;
+}
+
+export interface TerminalSecretSavePayload {
+  id?: string;
+  name: string;
+  category: string;
+  username?: string;
+  secretValue?: string;
+  shortcut?: string;
+  autoSubmit: boolean;
+  scopeProfileId?: string;
+}
+
 export type SessionStatus = 'connecting' | 'connected' | 'disconnected' | 'error';
 
 export interface HostInfo {
@@ -552,6 +577,13 @@ export interface TermindApi {
   saveMacro: (payload: MacroShortcutSavePayload) => Promise<MacroShortcut>;
   deleteMacro: (id: string) => Promise<void>;
   recordMacroUsage: (id: string) => Promise<void>;
+
+  // Encrypted Terminal Password Vault (secrets stay encrypted in main process)
+  listTerminalSecrets: () => Promise<TerminalSecret[]>;
+  saveTerminalSecret: (payload: TerminalSecretSavePayload) => Promise<TerminalSecret>;
+  deleteTerminalSecret: (id: string) => Promise<void>;
+  injectTerminalSecret: (sessionId: string, terminalId: string, secretId: string) => Promise<void>;
+  copyTerminalSecret: (secretId: string) => Promise<void>;
 
   // Terminals
   openTerminal: (sessionId: string, cols: number, rows: number, initialCommand?: string) => Promise<{ terminalId: string }>;

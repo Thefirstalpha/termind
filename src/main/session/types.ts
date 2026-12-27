@@ -41,6 +41,7 @@ export interface ServerSessionDriver {
   // Terminals
   openTerminal(cols: number, rows: number, initialCommand?: string): Promise<string>;
   writeTerminal(terminalId: string, data: string): void;
+  writeTerminalSecret(terminalId: string, secret: string, autoSubmit: boolean): void;
   resizeTerminal(terminalId: string, cols: number, rows: number): void;
   closeTerminal(terminalId: string): void;
 

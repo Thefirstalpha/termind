@@ -338,6 +338,15 @@ export class SshSessionDriver implements ServerSessionDriver {
     this.terminalLineBuffers.set(terminalId, buf);
   }
 
+  public writeTerminalSecret(terminalId: string, secret: string, autoSubmit: boolean): void {
+    const ch = this.terminals.get(terminalId);
+    if (!ch) return;
+    // Write directly to PTY stream bypassing terminalLineBuffers so secret is NEVER logged!
+    this.terminalLineBuffers.set(terminalId, '');
+    this.terminalSecretMode.set(terminalId, false);
+    ch.write(autoSubmit ? `${secret}\r` : secret);
+  }
+
   public resizeTerminal(terminalId: string, cols: number, rows: number): void {
     const ch = this.terminals.get(terminalId);
     if (ch) {

@@ -633,6 +633,16 @@ systemctl is-active nginx postgresql docker
     this.callbacks.onTerminalData(terminalId, this.formatPrompt(state.cwd));
   }
 
+  public writeTerminalSecret(terminalId: string, _secret: string, autoSubmit: boolean): void {
+    const state = this.terminals.get(terminalId);
+    if (!state) return;
+    // In demo sandbox, confirm masked injection without echoing plaintext
+    this.callbacks.onTerminalData(
+      terminalId,
+      autoSubmit ? `••••••••\r\n${this.formatPrompt(state.cwd)}` : '••••••••'
+    );
+  }
+
   public resizeTerminal(): void {
     // no-op for demo
   }

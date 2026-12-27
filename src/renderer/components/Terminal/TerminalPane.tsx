@@ -115,8 +115,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     term.attachCustomKeyEventHandler((ev) => {
       if (ev.type === 'keydown') {
         const k = ev.key.toLowerCase();
-        // Let Termind global shortcuts (AI, Logs, Macros, Ctrl+Alt+* custom macros) bubble cleanly without sending escape codes to bash
-        if (ev.ctrlKey && ev.shiftKey && (k === 'a' || k === 'l' || k === 'm')) {
+        // Let Termind global shortcuts (AI, Logs, Macros, Password Vault, Ctrl+Alt+* custom shortcuts) bubble cleanly without sending escape codes to bash
+        if (ev.ctrlKey && ev.shiftKey && (k === 'a' || k === 'l' || k === 'm' || k === 'p')) {
           return false;
         }
         if (ev.ctrlKey && ev.altKey && !['control', 'alt', 'shift', 'meta'].includes(k)) {

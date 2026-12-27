@@ -7,6 +7,7 @@ import type {
   RendererLogPayload,
   ServerProfileSavePayload,
   TelemetryPreference,
+  TerminalSecretSavePayload,
 } from '../shared/types';
 import { TermindStore } from './storage/store';
 import { AuditLogger, extractErrorDetail } from './logging/AuditLogger';
@@ -173,6 +174,64 @@ function registerIpcHandlers(): void {
   });
   ipcMain.handle('termind:macros:delete', (_e, id: string) => store.deleteMacro(id));
   ipcMain.handle('termind:macros:usage', (_e, id: string) => store.recordMacroUsage(id));
+
+  // Encrypted Terminal Password Vault (plaintext never leaves main process!)
+  ipcMain.handle('termind:secrets:list', () => store.listTerminalSecrets());
+  ipcMain.handle('termind:secrets:save', (_e, payload: TerminalSecretSavePayload) => {
+    const saved = store.saveTerminalSecret(payload);
+    auditLogger.log({
+      level: 'security',
+      category: 'security',
+      source: 'user',
+      title: `Secret terminal enregistré : ${saved.name}`,
+      message: `Entrée "${saved.name}" (${saved.category}) enregistrée chiffrée via DPAPI.${saved.shortcut ? ` Raccourci : ${saved.shortcut}` : ''}`,
+    });
+    return saved;
+  });
+  ipcMain.handle('termind:secrets:delete', (_e, id: string) => {
+    store.deleteTerminalSecret(id);
+    auditLogger.log({
+      level: 'security',
+      category: 'security',
+      source: 'user',
+      title: 'Secret terminal supprimé',
+      message: `Le secret terminal (${id}) a été supprimé du coffre chiffré.`,
+    });
+  });
+  ipcMain.handle(
+    'termind:secrets:inject',
+    (_e, sessionId: string, terminalId: string, secretId: string) => {
+      const secret = store.getTerminalSecretValue(secretId);
+      if (!secret) throw new Error('Mot de passe introuvable dans le coffre.');
+      const driver = sessionManager.getDriver(sessionId);
+      driver.writeTerminalSecret(terminalId, secret.value, secret.meta.autoSubmit);
+      store.recordTerminalSecretUsage(secretId);
+      const info = sessionManager.getSessionInfo(sessionId);
+      auditLogger.log({
+        level: 'security',
+        category: 'security',
+        source: 'user',
+        sessionId,
+        serverName: info?.profileName,
+        host: info?.host,
+        title: `Mot de passe injecté : ${secret.meta.name}`,
+        message: `Secret "${secret.meta.name}" injecté dans le terminal (valeur masquée ••••••••, Entrée auto : ${secret.meta.autoSubmit ? 'oui' : 'non'}).`,
+      });
+    }
+  );
+  ipcMain.handle('termind:secrets:copy', (_e, secretId: string) => {
+    const secret = store.getTerminalSecretValue(secretId);
+    if (!secret) throw new Error('Mot de passe introuvable dans le coffre.');
+    clipboard.writeText(secret.value);
+    store.recordTerminalSecretUsage(secretId);
+    auditLogger.log({
+      level: 'security',
+      category: 'security',
+      source: 'user',
+      title: `Mot de passe copié : ${secret.meta.name}`,
+      message: `Secret "${secret.meta.name}" copié dans le presse-papiers système.`,
+    });
+  });
 
   // Terminals
   ipcMain.handle(
