@@ -243,16 +243,24 @@ function registerIpcHandlers(): void {
       return { terminalId };
     }
   );
-  ipcMain.handle(
+  ipcMain.on(
     'termind:terminal:write',
     (_e, sessionId: string, terminalId: string, data: string) => {
-      sessionManager.getDriver(sessionId).writeTerminal(terminalId, data);
+      try {
+        sessionManager.getDriver(sessionId).writeTerminal(terminalId, data);
+      } catch {
+        // ignore writes to closed/disconnected session
+      }
     }
   );
-  ipcMain.handle(
+  ipcMain.on(
     'termind:terminal:resize',
     (_e, sessionId: string, terminalId: string, cols: number, rows: number) => {
-      sessionManager.getDriver(sessionId).resizeTerminal(terminalId, cols, rows);
+      try {
+        sessionManager.getDriver(sessionId).resizeTerminal(terminalId, cols, rows);
+      } catch {
+        // ignore resize on closed/disconnected session
+      }
     }
   );
   ipcMain.handle('termind:terminal:close', (_e, sessionId: string, terminalId: string) => {

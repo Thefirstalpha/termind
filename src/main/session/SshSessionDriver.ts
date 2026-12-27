@@ -53,7 +53,7 @@ import {
 } from './securityParsers';
 
 const AGENT_PORT = 47291;
-const AGENTLESS_INTERVAL_MS = 2000;
+const AGENTLESS_INTERVAL_MS = 3500;
 const AGENT_INTERVAL_MS = 750;
 
 export class SshSessionDriver implements ServerSessionDriver {
@@ -67,6 +67,7 @@ export class SshSessionDriver implements ServerSessionDriver {
   private terminals = new Map<string, ClientChannel>();
   private terminalLineBuffers = new Map<string, string>();
   private terminalSecretMode = new Map<string, boolean>();
+  private terminalOutputQueues = new Map<string, { buf: string; timer: NodeJS.Timeout | null; lastCwdCheck: number }>();
   private preferredMode: TelemetryPreference;
   private telemetryTimer: NodeJS.Timeout | null = null;
   private telemetryInFlight = false;
@@ -156,6 +157,13 @@ export class SshSessionDriver implements ServerSessionDriver {
       const onReady = () => {
         cleanup();
         this.connected = true;
+        // Disable Nagle's algorithm so single SSH keystrokes are sent immediately without 40-200ms TCP coalescing
+        try {
+          const sock = (this.client as unknown as { _sock?: net.Socket })._sock;
+          sock?.setNoDelay?.(true);
+        } catch {
+          // ignore
+        }
         resolve();
       };
       const onError = (err: Error) => {
@@ -252,24 +260,58 @@ export class SshSessionDriver implements ServerSessionDriver {
     this.terminals.set(terminalId, stream);
     this.terminalLineBuffers.set(terminalId, '');
     this.terminalSecretMode.set(terminalId, false);
+    const outQueue = { buf: '', timer: null as NodeJS.Timeout | null, lastCwdCheck: 0 };
+    this.terminalOutputQueues.set(terminalId, outQueue);
 
-    stream.on('data', (buf: Buffer) => {
-      const text = buf.toString('utf-8');
-      this.callbacks.onTerminalData(terminalId, text);
-      if (/(password|passphrase|pin|token)\s*:/i.test(text)) {
+    const flushOutput = () => {
+      if (outQueue.timer) {
+        clearTimeout(outQueue.timer);
+        outQueue.timer = null;
+      }
+      if (!outQueue.buf) return;
+      const chunk = outQueue.buf;
+      outQueue.buf = '';
+      this.callbacks.onTerminalData(terminalId, chunk);
+    };
+
+    const enqueueOutput = (text: string) => {
+      // Fast-path: flush tiny interactive echo immediately (0ms added latency) when idle
+      if (!outQueue.buf && !outQueue.timer && text.length <= 128) {
+        this.callbacks.onTerminalData(terminalId, text);
+      } else {
+        outQueue.buf += text;
+        if (outQueue.buf.length >= 65536) {
+          flushOutput();
+        } else if (!outQueue.timer) {
+          outQueue.timer = setTimeout(flushOutput, 6);
+        }
+      }
+
+      if (text.length <= 256 && /(password|passphrase|pin|token)\s*:/i.test(text)) {
         this.terminalSecretMode.set(terminalId, true);
       }
-      const detectedCwd = detectCwdFromTerminalChunk(text, this.profile.username);
-      if (detectedCwd) {
-        this.callbacks.onTerminalCwd(terminalId, detectedCwd);
+      const now = Date.now();
+      if (now - outQueue.lastCwdCheck >= 150) {
+        outQueue.lastCwdCheck = now;
+        const tail = text.length > 512 ? text.slice(-512) : text;
+        const detectedCwd = detectCwdFromTerminalChunk(tail, this.profile.username);
+        if (detectedCwd) {
+          this.callbacks.onTerminalCwd(terminalId, detectedCwd);
+        }
       }
+    };
+
+    stream.on('data', (buf: Buffer) => {
+      enqueueOutput(buf.toString('utf-8'));
     });
 
     stream.stderr?.on('data', (buf: Buffer) => {
-      this.callbacks.onTerminalData(terminalId, buf.toString('utf-8'));
+      enqueueOutput(buf.toString('utf-8'));
     });
 
     stream.on('close', () => {
+      flushOutput();
+      this.terminalOutputQueues.delete(terminalId);
       this.terminals.delete(terminalId);
       this.terminalLineBuffers.delete(terminalId);
       this.terminalSecretMode.delete(terminalId);

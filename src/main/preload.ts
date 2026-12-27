@@ -63,13 +63,15 @@ const api: TermindApi = {
   copyTerminalSecret: (secretId: string) =>
     ipcRenderer.invoke('termind:secrets:copy', secretId),
 
-  // Terminals
+  // Terminals (fire-and-forget IPC on write/resize for minimal keystroke latency)
   openTerminal: (sessionId, cols, rows, initialCommand) =>
     ipcRenderer.invoke('termind:terminal:open', sessionId, cols, rows, initialCommand),
-  writeTerminal: (sessionId, terminalId, data) =>
-    ipcRenderer.invoke('termind:terminal:write', sessionId, terminalId, data),
-  resizeTerminal: (sessionId, terminalId, cols, rows) =>
-    ipcRenderer.invoke('termind:terminal:resize', sessionId, terminalId, cols, rows),
+  writeTerminal: (sessionId, terminalId, data) => {
+    ipcRenderer.send('termind:terminal:write', sessionId, terminalId, data);
+  },
+  resizeTerminal: (sessionId, terminalId, cols, rows) => {
+    ipcRenderer.send('termind:terminal:resize', sessionId, terminalId, cols, rows);
+  },
   closeTerminal: (sessionId, terminalId) =>
     ipcRenderer.invoke('termind:terminal:close', sessionId, terminalId),
 

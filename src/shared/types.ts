@@ -587,8 +587,8 @@ export interface TermindApi {
 
   // Terminals
   openTerminal: (sessionId: string, cols: number, rows: number, initialCommand?: string) => Promise<{ terminalId: string }>;
-  writeTerminal: (sessionId: string, terminalId: string, data: string) => Promise<void>;
-  resizeTerminal: (sessionId: string, terminalId: string, cols: number, rows: number) => Promise<void>;
+  writeTerminal: (sessionId: string, terminalId: string, data: string) => void;
+  resizeTerminal: (sessionId: string, terminalId: string, cols: number, rows: number) => void;
   closeTerminal: (sessionId: string, terminalId: string) => Promise<void>;
 
   // SFTP & Remote Files

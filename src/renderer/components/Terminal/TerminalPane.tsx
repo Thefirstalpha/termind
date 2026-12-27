@@ -3,6 +3,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { SearchAddon } from '@xterm/addon-search';
+import { WebglAddon } from '@xterm/addon-webgl';
 import '@xterm/xterm/css/xterm.css';
 import { ChevronDown, ChevronUp, Search, X } from 'lucide-react';
 
@@ -72,25 +73,54 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     term.loadAddon(new WebLinksAddon());
     term.open(el);
 
+    // Enable GPU-accelerated WebGL renderer (with automatic fallback if WebGL context is unavailable/lost)
+    let webglAddon: WebglAddon | null = null;
+    try {
+      webglAddon = new WebglAddon();
+      webglAddon.onContextLoss(() => {
+        try {
+          webglAddon?.dispose();
+        } catch {
+          // ignore
+        }
+        webglAddon = null;
+      });
+      term.loadAddon(webglAddon);
+    } catch {
+      webglAddon = null;
+    }
+
     termRef.current = term;
     fitRef.current = fit;
     searchRef.current = search;
 
+    let lastCols = 0;
+    let lastRows = 0;
+    let fitRafId: number | null = null;
+
     const safeFit = () => {
-      try {
-        if (el.clientWidth > 30 && el.clientHeight > 30) {
-          fit.fit();
-          void window.termind.resizeTerminal(sessionId, terminalId, term.cols, term.rows);
+      if (fitRafId !== null) return;
+      fitRafId = requestAnimationFrame(() => {
+        fitRafId = null;
+        try {
+          if (el.clientWidth > 30 && el.clientHeight > 30) {
+            fit.fit();
+            if (term.cols !== lastCols || term.rows !== lastRows) {
+              lastCols = term.cols;
+              lastRows = term.rows;
+              window.termind.resizeTerminal(sessionId, terminalId, term.cols, term.rows);
+            }
+          }
+        } catch {
+          // ignore layout transition
         }
-      } catch {
-        // ignore layout transition
-      }
+      });
     };
 
-    requestAnimationFrame(safeFit);
+    safeFit();
 
     const dataDisposable = term.onData((data) => {
-      void window.termind.writeTerminal(sessionId, terminalId, data);
+      window.termind.writeTerminal(sessionId, terminalId, data);
     });
 
     const copySelection = () => {
@@ -173,11 +203,17 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     observer.observe(el);
 
     return () => {
+      if (fitRafId !== null) cancelAnimationFrame(fitRafId);
       el.removeEventListener('contextmenu', onContextMenu);
       observer.disconnect();
       unsubData();
       unsubExit();
       dataDisposable.dispose();
+      try {
+        webglAddon?.dispose();
+      } catch {
+        // ignore
+      }
       term.dispose();
       termRef.current = null;
       fitRef.current = null;
