@@ -593,6 +593,11 @@ function registerIpcHandlers(): void {
     (_e, sessionId: string, conversationId: string, currentCwd?: string) =>
       aiOrchestrator.retryLastTurn(sessionId, conversationId, currentCwd)
   );
+  ipcMain.handle(
+    'termind:ai:continue',
+    (_e, sessionId: string, conversationId: string, extraSteps?: number, currentCwd?: string) =>
+      aiOrchestrator.continueMaxSteps(sessionId, conversationId, extraSteps, currentCwd)
+  );
   ipcMain.handle('termind:ai:abort', (_e, runId: string) => aiOrchestrator.abortRun(runId));
   ipcMain.handle(
     'termind:ai:resolveApproval',

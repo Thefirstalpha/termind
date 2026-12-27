@@ -332,6 +332,7 @@ export interface AiMessage {
   toolCalls?: AiToolCallRecord[];
   isStreaming?: boolean;
   error?: string;
+  maxStepsReached?: boolean;
 }
 
 export interface AiModelHistoryItem {
@@ -641,6 +642,12 @@ export interface TermindApi {
   aiRetry: (
     sessionId: string,
     conversationId: string,
+    currentCwd?: string
+  ) => Promise<{ runId: string; conversationId: string; summary: AiConversationSummary }>;
+  aiContinue: (
+    sessionId: string,
+    conversationId: string,
+    extraSteps?: number,
     currentCwd?: string
   ) => Promise<{ runId: string; conversationId: string; summary: AiConversationSummary }>;
   aiAbort: (runId: string) => Promise<void>;

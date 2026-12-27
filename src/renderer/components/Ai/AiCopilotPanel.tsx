@@ -10,6 +10,7 @@ import {
   History,
   Loader2,
   MessageSquarePlus,
+  Play,
   RotateCcw,
   Send,
   Settings2,
@@ -49,6 +50,7 @@ interface AiCopilotPanelProps {
   onOpenSettings: () => void;
   onSendPrompt: (prompt: string) => void;
   onRetry: () => void;
+  onContinueMaxSteps: (extraSteps: number) => void;
   onAbortRun: (runId: string) => void;
   onResolveApproval: (
     runId: string,
@@ -273,6 +275,7 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
   onOpenSettings,
   onSendPrompt,
   onRetry,
+  onContinueMaxSteps,
   onAbortRun,
   onResolveApproval,
   onClearHistory,
@@ -610,7 +613,7 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
                     </div>
                   )}
 
-                  {(msg.content || msg.isStreaming || msg.error) && (
+                  {(msg.content || msg.isStreaming || msg.error || msg.maxStepsReached) && (
                     <div className="ai-bubble assistant">
                       {msg.content ? (
                         <AiMarkdown
@@ -622,6 +625,47 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
                           <Loader2 size={13} className="spin" /> Analyse du serveur en cours...
                         </span>
                       ) : null}
+
+                      {msg.maxStepsReached && !msg.error && (
+                        <div
+                          style={{
+                            marginTop: 8,
+                            paddingTop: 8,
+                            borderTop: '1px solid var(--border)',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 6,
+                            flexWrap: 'wrap',
+                          }}
+                        >
+                          <span style={{ fontSize: 11.5, color: 'var(--warn)' }}>
+                            Limite d’étapes atteinte — l’agent peut continuer
+                          </span>
+                          {isLastMessage && (
+                            <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-ai"
+                                disabled={isRunning}
+                                onClick={() => onContinueMaxSteps(10)}
+                                title="Autoriser 10 étapes supplémentaires pour terminer la tâche"
+                              >
+                                <Play size={11} /> +10 étapes
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                disabled={isRunning}
+                                onClick={() => onContinueMaxSteps(25)}
+                                title="Autoriser 25 étapes supplémentaires pour les tâches longues"
+                              >
+                                +25
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       {msg.error && (
                         <div

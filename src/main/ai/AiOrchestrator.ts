@@ -471,6 +471,60 @@ export class AiOrchestrator {
     return { runId, conversationId: conv.id, summary };
   }
 
+  public async continueMaxSteps(
+    sessionId: string,
+    conversationId: string,
+    extraSteps = 10,
+    currentCwd?: string
+  ): Promise<{
+    runId: string;
+    conversationId: string;
+    summary: AiConversationSummary;
+  }> {
+    const conv = this.getOrLoadConversation(conversationId);
+    if (!conv) {
+      throw new Error('Conversation IA introuvable.');
+    }
+    if (conv.modelHistory.length === 0) {
+      throw new Error('Aucun historique à prolonger dans cette session.');
+    }
+
+    const steps = Math.max(1, Math.min(50, Math.round(extraSteps || 10)));
+    const runId = crypto.randomUUID();
+    const info = this.sessionManager.getSessionInfo(sessionId);
+
+    const lastMsg = conv.messages[conv.messages.length - 1];
+    let existingAssistantMsg: AiMessage | undefined;
+    if (lastMsg && lastMsg.role === 'assistant' && lastMsg.maxStepsReached) {
+      lastMsg.maxStepsReached = undefined;
+      if (lastMsg.content === 'Nombre maximum d’étapes atteint pour cette requête.') {
+        lastMsg.content = '';
+      }
+      lastMsg.isStreaming = true;
+      lastMsg.timestamp = Date.now();
+      existingAssistantMsg = lastMsg;
+    }
+
+    const summary = this.persist(conv);
+
+    this.logger.log({
+      level: 'info',
+      category: 'ai',
+      source: 'user',
+      sessionId,
+      serverName: info?.profileName,
+      host: info?.host,
+      title: `Prolongation IA (+${steps} étapes) — ${conv.title}`,
+      message: `L’utilisateur a prolongé l’exécution de l’agent IA de +${steps} étapes supplémentaires.`,
+      meta: { runId, conversationId: conv.id, extraSteps: steps, currentCwd },
+    });
+
+    setImmediate(() => {
+      void this.executeAgentLoop(sessionId, conv, runId, currentCwd, existingAssistantMsg, steps);
+    });
+    return { runId, conversationId: conv.id, summary };
+  }
+
   private buildSystemPrompt(sessionId: string, currentCwd?: string): string {
     const info = this.sessionManager.getSessionInfo(sessionId);
     const driver = this.sessionManager.getDriver(sessionId);
@@ -504,7 +558,8 @@ export class AiOrchestrator {
     conv: StoredAiConversation,
     runId: string,
     currentCwd?: string,
-    existingAssistantMsg?: AiMessage
+    existingAssistantMsg?: AiMessage,
+    maxStepsOverride?: number
   ): Promise<void> {
     const config = this.store.getAiConfigWithSecret();
     const conversationId = conv.id;
@@ -573,7 +628,7 @@ export class AiOrchestrator {
 
     try {
       const systemPrompt = this.buildSystemPrompt(sessionId, currentCwd);
-      const maxSteps = config.maxSteps || 10;
+      const maxSteps = maxStepsOverride ?? (config.maxSteps || 10);
 
       for (let step = 0; step < maxSteps; step++) {
         if (controller.signal.aborted) {
@@ -827,6 +882,7 @@ export class AiOrchestrator {
       }
 
       assistantMsg.isStreaming = false;
+      assistantMsg.maxStepsReached = true;
       if (!assistantMsg.content) {
         assistantMsg.content = 'Nombre maximum d’étapes atteint pour cette requête.';
       }

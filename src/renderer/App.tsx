@@ -991,6 +991,22 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleContinueAi = async (extraSteps: number) => {
+    if (!activeSessionId || !activeSession || !activeUi?.activeAiConversationId) return;
+    const convId = activeUi.activeAiConversationId;
+    try {
+      const res = await window.termind.aiContinue(
+        activeSessionId,
+        convId,
+        extraSteps,
+        activeUi.terminalCwd
+      );
+      setAiActiveRunByConv((prev) => ({ ...prev, [convId]: res.runId }));
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
   const handleChangeAutonomy = async (mode: AiAutonomyMode) => {
     const saved = await window.termind.saveAiConfig({
       provider: aiConfig.provider,
@@ -1997,6 +2013,7 @@ export const App: React.FC = () => {
             onOpenSettings={() => setAiSettingsOpen(true)}
             onSendPrompt={(prompt) => void handleSendAiPrompt(prompt)}
             onRetry={() => void handleRetryAi()}
+            onContinueMaxSteps={(extraSteps) => void handleContinueAi(extraSteps)}
             onAbortRun={(runId) => void window.termind.aiAbort(runId)}
             onResolveApproval={(runId, toolCallId, approved, editedCommand) => {
               void window.termind.aiResolveApproval(runId, toolCallId, approved, editedCommand);
