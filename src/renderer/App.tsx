@@ -28,6 +28,7 @@ import type {
   ActiveSessionInfo,
   AiAutonomyMode,
   AiConfig,
+  AiConversationSummary,
   AiMessage,
   LogEntry,
   MacroShortcut,
@@ -86,8 +87,7 @@ interface SessionUiState {
   activeTabId: string | null;
   fontSize: number;
   metricsHistory: SystemMetricsSnapshot[];
-  aiMessages: AiMessage[];
-  activeAiRunId: string | null;
+  activeAiConversationId: string | null;
 }
 
 interface ToastItem {
@@ -119,6 +119,13 @@ export const App: React.FC = () => {
   const [aiConfig, setAiConfig] = useState<AiConfig>(DEFAULT_AI_CONFIG);
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
   const [agentModalOpen, setAgentModalOpen] = useState(false);
+
+  // Persistent multi-session AI state (keyed by profileId & conversationId)
+  const [aiConversationsByProfile, setAiConversationsByProfile] = useState<
+    Record<string, AiConversationSummary[]>
+  >({});
+  const [aiMessagesByConv, setAiMessagesByConv] = useState<Record<string, AiMessage[]>>({});
+  const [aiActiveRunByConv, setAiActiveRunByConv] = useState<Record<string, string | null>>({});
 
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [logsOpen, setLogsOpen] = useState(false);
@@ -284,29 +291,35 @@ export const App: React.FC = () => {
     });
 
     const unsubAi = window.termind.onAiEvent((ev) => {
-      setSessionStateMap((prev) => {
-        const cur = prev[ev.sessionId];
-        if (!cur) return prev;
-        let nextMessages = cur.aiMessages;
-        if (ev.message) {
-          const exists = cur.aiMessages.some((m) => m.id === ev.message!.id);
-          nextMessages = exists
-            ? cur.aiMessages.map((m) => (m.id === ev.message!.id ? ev.message! : m))
-            : [...cur.aiMessages, ev.message];
-        }
-        const nextRunId =
-          ev.type === 'run_complete' || ev.type === 'run_error'
-            ? null
-            : ev.runId;
-        return {
+      const convId = ev.conversationId;
+      if (ev.message && convId) {
+        setAiMessagesByConv((prev) => {
+          const list = prev[convId] ?? [];
+          const exists = list.some((m) => m.id === ev.message!.id);
+          const next = exists
+            ? list.map((m) => (m.id === ev.message!.id ? ev.message! : m))
+            : [...list, ev.message!];
+          return { ...prev, [convId]: next };
+        });
+      }
+      if (convId) {
+        setAiActiveRunByConv((prev) => ({
           ...prev,
-          [ev.sessionId]: {
-            ...cur,
-            aiMessages: nextMessages,
-            activeAiRunId: nextRunId,
-          },
-        };
-      });
+          [convId]: ev.type === 'run_complete' || ev.type === 'run_error' ? null : ev.runId,
+        }));
+      }
+      if (ev.conversationSummary) {
+        const sum = ev.conversationSummary;
+        setAiConversationsByProfile((prev) => {
+          const list = prev[sum.profileId] ?? [];
+          const exists = list.some((c) => c.id === sum.id);
+          const next = exists
+            ? list.map((c) => (c.id === sum.id ? sum : c))
+            : [sum, ...list];
+          next.sort((a, b) => b.updatedAt - a.updatedAt);
+          return { ...prev, [sum.profileId]: next };
+        });
+      }
       if (ev.type === 'tool_pending') {
         setAiOpen(true);
       }
@@ -331,14 +344,32 @@ export const App: React.FC = () => {
       ? activeUi.metricsHistory[activeUi.metricsHistory.length - 1]
       : null;
 
+  const activeAiConversations = activeSession
+    ? aiConversationsByProfile[activeSession.profileId] ?? []
+    : [];
+  const activeConversationId = activeUi?.activeAiConversationId ?? null;
+  const activeAiMessages = activeConversationId ? aiMessagesByConv[activeConversationId] ?? [] : [];
+  const activeAiRunId = activeConversationId ? aiActiveRunByConv[activeConversationId] ?? null : null;
+
   const pendingApprovalsCount = useMemo(() => {
-    if (!activeUi) return 0;
-    return activeUi.aiMessages.reduce(
-      (count, m) =>
-        count + (m.toolCalls?.filter((tc) => tc.status === 'pending_approval').length ?? 0),
-      0
-    );
-  }, [activeUi]);
+    if (!activeSession) return 0;
+    const convs = aiConversationsByProfile[activeSession.profileId] ?? [];
+    let total = 0;
+    for (const c of convs) {
+      const msgs = aiMessagesByConv[c.id] ?? [];
+      for (const m of msgs) {
+        total += m.toolCalls?.filter((tc) => tc.status === 'pending_approval').length ?? 0;
+      }
+    }
+    return total;
+  }, [activeSession, aiConversationsByProfile, aiMessagesByConv]);
+
+  const loadConversationMessages = useCallback(async (conversationId: string) => {
+    const detail = await window.termind.aiGetConversation(conversationId);
+    if (detail) {
+      setAiMessagesByConv((prev) => ({ ...prev, [conversationId]: detail.messages }));
+    }
+  }, []);
 
   // Connect to a profile (optionally with a specific connection environment) and open initial terminal
   const handleConnectProfile = useCallback(
@@ -359,6 +390,16 @@ export const App: React.FC = () => {
         };
         const initialSnap = await window.termind.getMetricsSnapshot(info.sessionId);
 
+        // Load persisted AI conversations for this server profile (or create first session)
+        let convList = await window.termind.aiListConversations(profile.id);
+        if (convList.length === 0) {
+          const created = await window.termind.aiCreateConversation(profile.id);
+          convList = [created];
+        }
+        const initialConvId = convList[0].id;
+        setAiConversationsByProfile((prev) => ({ ...prev, [profile.id]: convList }));
+        void loadConversationMessages(initialConvId);
+
         setSessions((prev) => [...prev, info]);
         setSessionStateMap((prev) => ({
           ...prev,
@@ -371,8 +412,7 @@ export const App: React.FC = () => {
             activeTabId: terminalId,
             fontSize: 13.5,
             metricsHistory: initialSnap ? [initialSnap] : [],
-            aiMessages: [],
-            activeAiRunId: null,
+            activeAiConversationId: initialConvId,
           },
         }));
         setLogsOpen(false);
@@ -387,7 +427,7 @@ export const App: React.FC = () => {
         setConnectingProfileId(null);
       }
     },
-    [notify]
+    [notify, loadConversationMessages]
   );
 
   const handleRunMacro = useCallback(
@@ -603,27 +643,107 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSendAiPrompt = async (prompt: string) => {
-    if (!activeSessionId || !activeUi) return;
-    const optimisticUserMsg: AiMessage = {
-      id: `local-${Date.now()}`,
-      role: 'user',
-      content: prompt,
-      timestamp: Date.now(),
-    };
-    updateSessionState(activeSessionId, (cur) => ({
-      ...cur,
-      aiMessages: [...cur.aiMessages, optimisticUserMsg],
+  const handleCreateAiConversation = async () => {
+    if (!activeSession) return;
+    const created = await window.termind.aiCreateConversation(activeSession.profileId);
+    setAiConversationsByProfile((prev) => ({
+      ...prev,
+      [activeSession.profileId]: [created, ...(prev[activeSession.profileId] ?? [])],
     }));
-    const { runId } = await window.termind.aiSendPrompt(
+    setAiMessagesByConv((prev) => ({ ...prev, [created.id]: [] }));
+    updateSessionState(activeSession.sessionId, (cur) => ({
+      ...cur,
+      activeAiConversationId: created.id,
+    }));
+  };
+
+  const handleSelectAiConversation = async (conversationId: string) => {
+    if (!activeSession) return;
+    updateSessionState(activeSession.sessionId, (cur) => ({
+      ...cur,
+      activeAiConversationId: conversationId,
+    }));
+    await loadConversationMessages(conversationId);
+  };
+
+  const handleRenameAiConversation = async (conversationId: string, title: string) => {
+    const updated = await window.termind.aiRenameConversation(conversationId, title);
+    if (!updated) return;
+    setAiConversationsByProfile((prev) => ({
+      ...prev,
+      [updated.profileId]: (prev[updated.profileId] ?? []).map((c) =>
+        c.id === updated.id ? updated : c
+      ),
+    }));
+  };
+
+  const handleDeleteAiConversation = async (conversationId: string) => {
+    if (!activeSession) return;
+    await window.termind.aiDeleteConversation(conversationId);
+    setAiMessagesByConv((prev) => {
+      const copy = { ...prev };
+      delete copy[conversationId];
+      return copy;
+    });
+    const remaining = (aiConversationsByProfile[activeSession.profileId] ?? []).filter(
+      (c) => c.id !== conversationId
+    );
+    if (remaining.length === 0) {
+      const fresh = await window.termind.aiCreateConversation(activeSession.profileId);
+      setAiConversationsByProfile((prev) => ({ ...prev, [activeSession.profileId]: [fresh] }));
+      setAiMessagesByConv((prev) => ({ ...prev, [fresh.id]: [] }));
+      updateSessionState(activeSession.sessionId, (cur) => ({
+        ...cur,
+        activeAiConversationId: fresh.id,
+      }));
+    } else {
+      setAiConversationsByProfile((prev) => ({
+        ...prev,
+        [activeSession.profileId]: remaining,
+      }));
+      if (activeConversationId === conversationId) {
+        updateSessionState(activeSession.sessionId, (cur) => ({
+          ...cur,
+          activeAiConversationId: remaining[0].id,
+        }));
+        await loadConversationMessages(remaining[0].id);
+      }
+    }
+  };
+
+  const handleSendAiPrompt = async (prompt: string) => {
+    if (!activeSessionId || !activeSession || !activeUi) return;
+    const targetConvId = activeUi.activeAiConversationId || '';
+    const res = await window.termind.aiSendPrompt(
       activeSessionId,
+      targetConvId,
       prompt,
       activeUi.terminalCwd
     );
-    updateSessionState(activeSessionId, (cur) => ({
-      ...cur,
-      activeAiRunId: runId,
-    }));
+
+    const convId = res.conversationId;
+    if (activeUi.activeAiConversationId !== convId) {
+      updateSessionState(activeSessionId, (cur) => ({
+        ...cur,
+        activeAiConversationId: convId,
+      }));
+    }
+    setAiMessagesByConv((prev) => {
+      const existing = prev[convId] ?? [];
+      if (existing.some((m) => m.id === res.userMessage.id)) return prev;
+      const merged = [...existing, res.userMessage].sort((a, b) => a.timestamp - b.timestamp);
+      return { ...prev, [convId]: merged };
+    });
+    setAiActiveRunByConv((prev) => ({ ...prev, [convId]: res.runId }));
+    setAiConversationsByProfile((prev) => {
+      const list = prev[res.summary.profileId] ?? [];
+      const exists = list.some((c) => c.id === res.summary.id);
+      const next = exists
+        ? list.map((c) => (c.id === res.summary.id ? res.summary : c))
+        : [res.summary, ...list];
+      next.sort((a, b) => b.updatedAt - a.updatedAt);
+      return { ...prev, [res.summary.profileId]: next };
+    });
   };
 
   const handleChangeAutonomy = async (mode: AiAutonomyMode) => {
@@ -1332,21 +1452,34 @@ export const App: React.FC = () => {
             serverName={activeSession.profileName}
             currentCwd={activeUi.terminalCwd}
             config={aiConfig}
-            messages={activeUi.aiMessages}
-            activeRunId={activeUi.activeAiRunId}
+            conversations={activeAiConversations}
+            activeConversationId={activeConversationId}
+            runningConversationIds={aiActiveRunByConv}
+            messages={activeAiMessages}
+            activeRunId={activeAiRunId}
+            onSelectConversation={(id) => void handleSelectAiConversation(id)}
+            onCreateConversation={() => void handleCreateAiConversation()}
+            onRenameConversation={(id, title) => void handleRenameAiConversation(id, title)}
+            onDeleteConversation={(id) => void handleDeleteAiConversation(id)}
             onChangeAutonomy={(mode) => void handleChangeAutonomy(mode)}
             onOpenSettings={() => setAiSettingsOpen(true)}
             onSendPrompt={(prompt) => void handleSendAiPrompt(prompt)}
             onResolveApproval={(runId, toolCallId, approved, editedCommand) => {
               void window.termind.aiResolveApproval(runId, toolCallId, approved, editedCommand);
             }}
-            onClearHistory={() => {
-              void window.termind.aiClearHistory(activeSession.sessionId);
-              updateSessionState(activeSession.sessionId, (cur) => ({
-                ...cur,
-                aiMessages: [],
-                activeAiRunId: null,
-              }));
+            onClearHistory={async () => {
+              if (!activeConversationId) return;
+              const cleared = await window.termind.aiClearConversation(activeConversationId);
+              setAiMessagesByConv((prev) => ({ ...prev, [activeConversationId]: [] }));
+              setAiActiveRunByConv((prev) => ({ ...prev, [activeConversationId]: null }));
+              if (cleared) {
+                setAiConversationsByProfile((prev) => ({
+                  ...prev,
+                  [cleared.profileId]: (prev[cleared.profileId] ?? []).map((c) =>
+                    c.id === cleared.id ? cleared : c
+                  ),
+                }));
+              }
             }}
             onOpenLogs={() => {
               const latestError = [...logs].reverse().find((l) => l.level === 'error');

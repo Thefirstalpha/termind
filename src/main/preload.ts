@@ -109,16 +109,26 @@ const api: TermindApi = {
   installAgent: (sessionId) => ipcRenderer.invoke('termind:agent:install', sessionId),
   uninstallAgent: (sessionId) => ipcRenderer.invoke('termind:agent:uninstall', sessionId),
 
-  // AI
+  // AI Copilot (persistent multi-session conversations)
   getAiConfig: () => ipcRenderer.invoke('termind:ai:getConfig'),
   saveAiConfig: (payload: AiConfigSavePayload) => ipcRenderer.invoke('termind:ai:saveConfig', payload),
   listOllamaModels: (baseUrl: string) => ipcRenderer.invoke('termind:ai:listOllamaModels', baseUrl),
-  aiSendPrompt: (sessionId, prompt, currentCwd) =>
-    ipcRenderer.invoke('termind:ai:sendPrompt', sessionId, prompt, currentCwd),
+  aiListConversations: (profileId: string) =>
+    ipcRenderer.invoke('termind:ai:listConversations', profileId),
+  aiCreateConversation: (profileId: string, title?: string) =>
+    ipcRenderer.invoke('termind:ai:createConversation', profileId, title),
+  aiGetConversation: (conversationId: string) =>
+    ipcRenderer.invoke('termind:ai:getConversation', conversationId),
+  aiRenameConversation: (conversationId: string, title: string) =>
+    ipcRenderer.invoke('termind:ai:renameConversation', conversationId, title),
+  aiDeleteConversation: (conversationId: string) =>
+    ipcRenderer.invoke('termind:ai:deleteConversation', conversationId),
+  aiClearConversation: (conversationId: string) =>
+    ipcRenderer.invoke('termind:ai:clearConversation', conversationId),
+  aiSendPrompt: (sessionId, conversationId, prompt, currentCwd) =>
+    ipcRenderer.invoke('termind:ai:sendPrompt', sessionId, conversationId, prompt, currentCwd),
   aiResolveApproval: (runId, toolCallId, approved, editedCommand) =>
     ipcRenderer.invoke('termind:ai:resolveApproval', runId, toolCallId, approved, editedCommand),
-  aiClearHistory: (sessionId) => ipcRenderer.invoke('termind:ai:clearHistory', sessionId),
-  aiGetHistory: (sessionId) => ipcRenderer.invoke('termind:ai:getHistory', sessionId),
 
   // Logs & Audit
   listLogs: () => ipcRenderer.invoke('termind:logs:list'),

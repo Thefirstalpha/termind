@@ -280,8 +280,33 @@ export interface AiMessage {
   error?: string;
 }
 
+export interface AiModelHistoryItem {
+  role: 'user' | 'assistant' | 'tool';
+  content: string;
+  toolCalls?: Array<{ id: string; name: string; args: Record<string, unknown> }>;
+  rawGeminiParts?: unknown[];
+  toolCallId?: string;
+  toolName?: string;
+}
+
+export interface AiConversationSummary {
+  id: string;
+  profileId: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  messageCount: number;
+  preview?: string;
+}
+
+export interface AiConversationDetail extends AiConversationSummary {
+  messages: AiMessage[];
+}
+
 export interface AiRunEvent {
   sessionId: string;
+  conversationId: string;
+  conversationSummary?: AiConversationSummary;
   runId: string;
   type:
     | 'message_update'
@@ -532,14 +557,23 @@ export interface TermindApi {
   installAgent: (sessionId: string) => Promise<{ ok: boolean; log: string; status: AgentStatus }>;
   uninstallAgent: (sessionId: string) => Promise<{ ok: boolean; log: string; status: AgentStatus }>;
 
-  // AI Copilot
+  // AI Copilot (persistent multi-session conversations per server profile)
   getAiConfig: () => Promise<AiConfig>;
   saveAiConfig: (payload: AiConfigSavePayload) => Promise<AiConfig>;
   listOllamaModels: (baseUrl: string) => Promise<string[]>;
-  aiSendPrompt: (sessionId: string, prompt: string, currentCwd?: string) => Promise<{ runId: string }>;
+  aiListConversations: (profileId: string) => Promise<AiConversationSummary[]>;
+  aiCreateConversation: (profileId: string, title?: string) => Promise<AiConversationSummary>;
+  aiGetConversation: (conversationId: string) => Promise<AiConversationDetail | null>;
+  aiRenameConversation: (conversationId: string, title: string) => Promise<AiConversationSummary | null>;
+  aiDeleteConversation: (conversationId: string) => Promise<void>;
+  aiClearConversation: (conversationId: string) => Promise<AiConversationSummary | null>;
+  aiSendPrompt: (
+    sessionId: string,
+    conversationId: string,
+    prompt: string,
+    currentCwd?: string
+  ) => Promise<{ runId: string; conversationId: string; userMessage: AiMessage; summary: AiConversationSummary }>;
   aiResolveApproval: (runId: string, toolCallId: string, approved: boolean, editedCommand?: string) => Promise<void>;
-  aiClearHistory: (sessionId: string) => Promise<void>;
-  aiGetHistory: (sessionId: string) => Promise<AiMessage[]>;
 
   // Logs & Audit
   listLogs: () => Promise<LogEntry[]>;

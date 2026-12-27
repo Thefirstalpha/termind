@@ -6,7 +6,10 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Edit3,
+  History,
   Loader2,
+  MessageSquarePlus,
   Send,
   Settings2,
   ShieldAlert,
@@ -18,9 +21,11 @@ import {
 import type {
   AiAutonomyMode,
   AiConfig,
+  AiConversationSummary,
   AiMessage,
   AiToolCallRecord,
 } from '../../../shared/types';
+import { formatDateShort } from '../../utils/format';
 import { AiMarkdown } from './AiMarkdown';
 
 interface AiCopilotPanelProps {
@@ -28,8 +33,15 @@ interface AiCopilotPanelProps {
   serverName: string;
   currentCwd: string;
   config: AiConfig;
+  conversations: AiConversationSummary[];
+  activeConversationId: string | null;
+  runningConversationIds: Record<string, string | null>;
   messages: AiMessage[];
   activeRunId: string | null;
+  onSelectConversation: (conversationId: string) => void;
+  onCreateConversation: () => void;
+  onRenameConversation: (conversationId: string, title: string) => void;
+  onDeleteConversation: (conversationId: string) => void;
   onChangeAutonomy: (mode: AiAutonomyMode) => void;
   onOpenSettings: () => void;
   onSendPrompt: (prompt: string) => void;
@@ -242,8 +254,15 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
   serverName,
   currentCwd,
   config,
+  conversations,
+  activeConversationId,
+  runningConversationIds,
   messages,
   activeRunId,
+  onSelectConversation,
+  onCreateConversation,
+  onRenameConversation,
+  onDeleteConversation,
   onChangeAutonomy,
   onOpenSettings,
   onSendPrompt,
@@ -254,13 +273,17 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
   onClose,
 }) => {
   const [input, setInput] = useState('');
+  const [sessionsOpen, setSessionsOpen] = useState(false);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const el = listRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [messages]);
+  }, [messages, activeConversationId]);
 
+  const activeConv = conversations.find((c) => c.id === activeConversationId) ?? null;
   const isRunning = activeRunId !== null;
 
   const submit = () => {
@@ -270,17 +293,25 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
     onSendPrompt(trimmed);
   };
 
+  const commitRename = () => {
+    if (renamingId && renameValue.trim()) {
+      onRenameConversation(renamingId, renameValue.trim());
+    }
+    setRenamingId(null);
+    setRenameValue('');
+  };
+
   return (
     <aside className="ai-panel" aria-label="Copilote IA Termind">
       <div className="ai-header">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-            <Sparkles size={15} color="var(--ai-accent)" />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, minInlineSize: 0 }}>
+            <Sparkles size={15} color="var(--ai-accent)" style={{ flexShrink: 0 }} />
             <strong style={{ fontSize: 13 }}>Copilote IA</strong>
             <button
               type="button"
               className="badge badge-ai mono"
-              style={{ cursor: 'pointer', maxWidth: 145 }}
+              style={{ cursor: 'pointer', maxWidth: 135 }}
               onClick={onOpenSettings}
               title="Configurer le fournisseur et le modèle IA"
             >
@@ -289,7 +320,7 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
               </span>
             </button>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
             <button
               type="button"
               className="icon-btn"
@@ -303,8 +334,8 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
               type="button"
               className="icon-btn"
               onClick={onClearHistory}
-              title="Effacer la conversation"
-              aria-label="Effacer la conversation"
+              title="Vider les messages de cette session"
+              aria-label="Vider cette session"
             >
               <Trash2 size={13} />
             </button>
@@ -319,6 +350,178 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Multi-Session AI Bar */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{
+              flex: 1,
+              justifyContent: 'space-between',
+              minInlineSize: 0,
+              background: sessionsOpen ? 'var(--bg-active)' : 'var(--bg-canvas)',
+            }}
+            onClick={() => setSessionsOpen((v) => !v)}
+            title="Basculer entre les sessions IA enregistrées pour ce serveur"
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minInlineSize: 0 }}>
+              <History size={12} color="var(--ai-accent)" style={{ flexShrink: 0 }} />
+              <span className="trunc" style={{ fontSize: 11.5 }}>
+                {activeConv?.title || 'Nouvelle session'}
+              </span>
+            </span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+              <span className="badge badge-muted num" style={{ fontSize: 10, padding: '0 5px' }}>
+                {conversations.length}
+              </span>
+              <ChevronDown
+                size={12}
+                style={{
+                  transform: sessionsOpen ? 'rotate(180deg)' : undefined,
+                  transition: 'transform 120ms ease',
+                }}
+              />
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-sm btn-ai"
+            onClick={() => {
+              onCreateConversation();
+              setSessionsOpen(false);
+            }}
+            title="Créer une nouvelle session de chat IA"
+          >
+            <MessageSquarePlus size={12} /> Nouvelle
+          </button>
+        </div>
+
+        {/* Expandable Persistent Sessions Drawer */}
+        {sessionsOpen && (
+          <div
+            style={{
+              background: 'var(--bg-canvas)',
+              border: '1px solid var(--border-strong)',
+              borderRadius: 8,
+              padding: 6,
+              maxHeight: 220,
+              overflowY: 'auto',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 3,
+            }}
+          >
+            {conversations.length === 0 ? (
+              <div style={{ padding: 10, fontSize: 11.5, color: 'var(--text-muted)', textAlign: 'center' }}>
+                Aucune session enregistrée pour ce serveur.
+              </div>
+            ) : (
+              conversations.map((conv) => {
+                const isAct = conv.id === activeConversationId;
+                const convRunning = Boolean(runningConversationIds[conv.id]);
+                const isRenaming = renamingId === conv.id;
+                return (
+                  <div
+                    key={conv.id}
+                    className={`server-item ${isAct ? 'active' : ''}`}
+                    style={{ padding: '6px 7px', marginBottom: 0, gap: 7 }}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      if (!isRenaming) {
+                        onSelectConversation(conv.id);
+                        setSessionsOpen(false);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (!isRenaming && (e.key === 'Enter' || e.key === ' ')) {
+                        e.preventDefault();
+                        onSelectConversation(conv.id);
+                        setSessionsOpen(false);
+                      }
+                    }}
+                  >
+                    {convRunning ? (
+                      <Loader2 size={12} className="spin" color="var(--ai-accent)" style={{ flexShrink: 0 }} />
+                    ) : (
+                      <span
+                        className="session-tab-dot"
+                        style={{
+                          width: 6,
+                          height: 6,
+                          background: isAct ? 'var(--ai-accent)' : 'var(--text-muted)',
+                        }}
+                      />
+                    )}
+
+                    <div className="server-item-info">
+                      {isRenaming ? (
+                        <input
+                          className="input-box"
+                          style={{ height: 22, fontSize: 11.5, padding: '0 6px' }}
+                          value={renameValue}
+                          autoFocus
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => setRenameValue(e.target.value)}
+                          onBlur={commitRename}
+                          onKeyDown={(e) => {
+                            e.stopPropagation();
+                            if (e.key === 'Enter') commitRename();
+                            else if (e.key === 'Escape') {
+                              setRenamingId(null);
+                              setRenameValue('');
+                            }
+                          }}
+                        />
+                      ) : (
+                        <>
+                          <span className="trunc" style={{ fontSize: 11.5, fontWeight: isAct ? 600 : 500 }}>
+                            {conv.title}
+                          </span>
+                          <span style={{ fontSize: 10, color: 'var(--text-muted)' }} className="num">
+                            {conv.messageCount} msg • {formatDateShort(conv.updatedAt)}
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    {!isRenaming && (
+                      <div
+                        className="server-item-actions"
+                        style={{ display: isAct ? 'flex' : undefined }}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ width: 22, height: 22 }}
+                          title="Renommer la session"
+                          onClick={() => {
+                            setRenamingId(conv.id);
+                            setRenameValue(conv.title);
+                          }}
+                        >
+                          <Edit3 size={11} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn danger"
+                          style={{ width: 22, height: 22 }}
+                          title="Supprimer cette session IA"
+                          onClick={() => onDeleteConversation(conv.id)}
+                        >
+                          <Trash2 size={11} />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
 
         <div className="ai-mode-bar" role="group" aria-label="Niveau d'autonomie IA">
           {(

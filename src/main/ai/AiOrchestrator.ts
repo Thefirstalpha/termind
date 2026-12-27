@@ -6,11 +6,14 @@ import {
 } from '../../shared/safety';
 import type {
   AiConfig,
+  AiConversationDetail,
+  AiConversationSummary,
   AiMessage,
+  AiModelHistoryItem,
   AiRunEvent,
   AiToolCallRecord,
 } from '../../shared/types';
-import type { TermindStore } from '../storage/store';
+import type { StoredAiConversation, TermindStore } from '../storage/store';
 import type { SessionManager } from '../session/SessionManager';
 import { AuditLogger, extractErrorDetail } from '../logging/AuditLogger';
 
@@ -48,14 +51,7 @@ interface ModelTurnResult {
   rawGeminiParts?: unknown[];
 }
 
-interface InternalHistoryItem {
-  role: 'user' | 'assistant' | 'tool';
-  content: string;
-  toolCalls?: Array<{ id: string; name: string; args: Record<string, unknown> }>;
-  rawGeminiParts?: unknown[];
-  toolCallId?: string;
-  toolName?: string;
-}
+type InternalHistoryItem = AiModelHistoryItem;
 
 interface PendingApproval {
   resolve: (decision: { approved: boolean; editedCommand?: string }) => void;
@@ -244,8 +240,7 @@ function summarizeToolCall(name: string, args: Record<string, unknown>): string 
 }
 
 export class AiOrchestrator {
-  private uiHistory = new Map<string, AiMessage[]>();
-  private modelHistory = new Map<string, InternalHistoryItem[]>();
+  private liveConversations = new Map<string, StoredAiConversation>();
   private pendingApprovals = new Map<string, PendingApproval>();
 
   constructor(
@@ -262,13 +257,67 @@ export class AiOrchestrator {
     }
   }
 
-  public getHistory(sessionId: string): AiMessage[] {
-    return [...(this.uiHistory.get(sessionId) ?? [])];
+  private getOrLoadConversation(conversationId: string): StoredAiConversation | null {
+    const live = this.liveConversations.get(conversationId);
+    if (live) return live;
+    const disk = this.store.getAiConversation(conversationId, true);
+    if (disk) {
+      this.liveConversations.set(conversationId, disk);
+    }
+    return disk;
   }
 
-  public clearHistory(sessionId: string): void {
-    this.uiHistory.set(sessionId, []);
-    this.modelHistory.set(sessionId, []);
+  private persist(conv: StoredAiConversation): AiConversationSummary {
+    return this.store.saveAiConversation(conv);
+  }
+
+  public listConversations(profileId: string): AiConversationSummary[] {
+    return this.store.listAiConversations(profileId);
+  }
+
+  public createConversation(profileId: string, title?: string): AiConversationSummary {
+    return this.store.createAiConversation(profileId, title);
+  }
+
+  public getConversationDetail(conversationId: string): AiConversationDetail | null {
+    const conv = this.getOrLoadConversation(conversationId);
+    if (!conv) return null;
+    const lastMsg = conv.messages[conv.messages.length - 1];
+    return {
+      id: conv.id,
+      profileId: conv.profileId,
+      title: conv.title,
+      createdAt: conv.createdAt,
+      updatedAt: conv.updatedAt,
+      messageCount: conv.messages.length,
+      preview: lastMsg?.content?.replace(/\s+/g, ' ').trim().slice(0, 80),
+      messages: [...conv.messages],
+    };
+  }
+
+  public renameConversation(conversationId: string, title: string): AiConversationSummary | null {
+    const live = this.liveConversations.get(conversationId);
+    if (live) {
+      live.title = title.trim() || 'Session IA';
+      return this.persist(live);
+    }
+    return this.store.renameAiConversation(conversationId, title);
+  }
+
+  public clearConversation(conversationId: string): AiConversationSummary | null {
+    const live = this.liveConversations.get(conversationId);
+    if (live) {
+      live.messages = [];
+      live.modelHistory = [];
+      live.title = 'Nouvelle session';
+      return this.persist(live);
+    }
+    return this.store.clearAiConversation(conversationId);
+  }
+
+  public deleteConversation(conversationId: string): void {
+    this.liveConversations.delete(conversationId);
+    this.store.deleteAiConversation(conversationId);
   }
 
   public resolveApproval(
@@ -295,10 +344,33 @@ export class AiOrchestrator {
 
   public async sendPrompt(
     sessionId: string,
+    conversationId: string,
     prompt: string,
     currentCwd?: string
-  ): Promise<{ runId: string }> {
+  ): Promise<{
+    runId: string;
+    conversationId: string;
+    userMessage: AiMessage;
+    summary: AiConversationSummary;
+  }> {
     const runId = crypto.randomUUID();
+    const info = this.sessionManager.getSessionInfo(sessionId);
+    const profileId = info?.profileId ?? sessionId;
+
+    let conv = conversationId ? this.getOrLoadConversation(conversationId) : null;
+    if (!conv) {
+      const created = this.store.createAiConversation(profileId);
+      conv = this.getOrLoadConversation(created.id)!;
+    }
+
+    // Auto-title conversation from the first user prompt
+    if (
+      conv.messages.length === 0 &&
+      (!conv.title || conv.title === 'Nouvelle session')
+    ) {
+      const cleanTitle = prompt.replace(/\s+/g, ' ').trim();
+      conv.title = cleanTitle.length > 52 ? `${cleanTitle.slice(0, 52)}…` : cleanTitle;
+    }
 
     const userMsg: AiMessage = {
       id: crypto.randomUUID(),
@@ -306,15 +378,10 @@ export class AiOrchestrator {
       content: prompt,
       timestamp: Date.now(),
     };
-    const history = this.uiHistory.get(sessionId) ?? [];
-    history.push(userMsg);
-    this.uiHistory.set(sessionId, history);
+    conv.messages.push(userMsg);
+    conv.modelHistory.push({ role: 'user', content: prompt });
+    const summary = this.persist(conv);
 
-    const mHistory = this.modelHistory.get(sessionId) ?? [];
-    mHistory.push({ role: 'user', content: prompt });
-    this.modelHistory.set(sessionId, mHistory);
-
-    const info = this.sessionManager.getSessionInfo(sessionId);
     this.logger.log({
       level: 'info',
       category: 'ai',
@@ -324,12 +391,14 @@ export class AiOrchestrator {
       host: info?.host,
       title: `Requête IA : ${prompt.slice(0, 80)}`,
       message: prompt,
-      meta: { runId, currentCwd },
+      meta: { runId, conversationId: conv.id, conversationTitle: conv.title, currentCwd },
     });
 
-    // Run agentic loop asynchronously so IPC returns runId immediately
-    void this.executeAgentLoop(sessionId, runId, currentCwd);
-    return { runId };
+    // Start agentic loop on next tick so IPC caller receives userMessage before assistant stream starts
+    setImmediate(() => {
+      void this.executeAgentLoop(sessionId, conv!, runId, currentCwd);
+    });
+    return { runId, conversationId: conv.id, userMessage: userMsg, summary };
   }
 
   private buildSystemPrompt(sessionId: string, currentCwd?: string): string {
@@ -362,12 +431,14 @@ export class AiOrchestrator {
 
   private async executeAgentLoop(
     sessionId: string,
+    conv: StoredAiConversation,
     runId: string,
     currentCwd?: string
   ): Promise<void> {
     const config = this.store.getAiConfigWithSecret();
-    const uiList = this.uiHistory.get(sessionId) ?? [];
-    const mHistory = this.modelHistory.get(sessionId) ?? [];
+    const conversationId = conv.id;
+    const uiList = conv.messages;
+    const mHistory = conv.modelHistory;
 
     const assistantMsg: AiMessage = {
       id: crypto.randomUUID(),
@@ -378,7 +449,14 @@ export class AiOrchestrator {
       isStreaming: true,
     };
     uiList.push(assistantMsg);
-    this.emit({ sessionId, runId, type: 'message_update', message: { ...assistantMsg } });
+    this.emit({
+      sessionId,
+      conversationId,
+      conversationSummary: this.persist(conv),
+      runId,
+      type: 'message_update',
+      message: { ...assistantMsg },
+    });
 
     try {
       const systemPrompt = this.buildSystemPrompt(sessionId, currentCwd);
@@ -400,8 +478,23 @@ export class AiOrchestrator {
             rawGeminiParts: turn.rawGeminiParts,
           });
           assistantMsg.isStreaming = false;
-          this.emit({ sessionId, runId, type: 'message_update', message: { ...assistantMsg } });
-          this.emit({ sessionId, runId, type: 'run_complete', message: { ...assistantMsg } });
+          const summary = this.persist(conv);
+          this.emit({
+            sessionId,
+            conversationId,
+            conversationSummary: summary,
+            runId,
+            type: 'message_update',
+            message: { ...assistantMsg },
+          });
+          this.emit({
+            sessionId,
+            conversationId,
+            conversationSummary: summary,
+            runId,
+            type: 'run_complete',
+            message: { ...assistantMsg },
+          });
           return;
         }
 
@@ -426,7 +519,14 @@ export class AiOrchestrator {
             summary: summarizeToolCall(call.name, call.args),
           };
           assistantMsg.toolCalls = [...(assistantMsg.toolCalls ?? []), record];
-          this.emit({ sessionId, runId, type: 'message_update', message: { ...assistantMsg } });
+          this.emit({
+            sessionId,
+            conversationId,
+            conversationSummary: this.persist(conv),
+            runId,
+            type: 'message_update',
+            message: { ...assistantMsg },
+          });
 
           if (needsApproval) {
             const sInfo = this.sessionManager.getSessionInfo(sessionId);
@@ -445,10 +545,16 @@ export class AiOrchestrator {
                 approved: false,
                 channel: 'ai_tool',
               },
-              meta: { runId, toolCallId: call.id, toolName: call.name, args: call.args },
+              meta: { runId, conversationId, toolCallId: call.id, toolName: call.name, args: call.args },
             });
 
-            this.emit({ sessionId, runId, type: 'tool_pending', toolCall: { ...record } });
+            this.emit({
+              sessionId,
+              conversationId,
+              runId,
+              type: 'tool_pending',
+              toolCall: { ...record },
+            });
             const decision = await new Promise<{ approved: boolean; editedCommand?: string }>((resolve) => {
               this.pendingApprovals.set(`${runId}:${call.id}`, { resolve });
             });
@@ -465,14 +571,22 @@ export class AiOrchestrator {
                 host: sInfo?.host,
                 title: `Action IA refusée : ${record.summary}`,
                 message: `L’utilisateur a refusé l’exécution de ${call.name}.`,
-                meta: { runId, toolCallId: call.id, args: call.args },
+                meta: { runId, conversationId, toolCallId: call.id, args: call.args },
               });
-              this.emit({ sessionId, runId, type: 'tool_update', toolCall: { ...record }, message: { ...assistantMsg } });
               mHistory.push({
                 role: 'tool',
                 toolCallId: call.id,
                 toolName: call.name,
                 content: JSON.stringify({ rejected: true, message: 'L’utilisateur a refusé l’exécution de cette action.' }),
+              });
+              this.emit({
+                sessionId,
+                conversationId,
+                conversationSummary: this.persist(conv),
+                runId,
+                type: 'tool_update',
+                toolCall: { ...record },
+                message: { ...assistantMsg },
               });
               continue;
             }
@@ -491,10 +605,18 @@ export class AiOrchestrator {
               host: sInfo?.host,
               title: `Action IA approuvée : ${record.summary}`,
               message: `L’utilisateur a approuvé l’exécution de ${call.name}.`,
-              meta: { runId, toolCallId: call.id, args: call.args },
+              meta: { runId, conversationId, toolCallId: call.id, args: call.args },
             });
             record.status = 'running';
-            this.emit({ sessionId, runId, type: 'tool_update', toolCall: { ...record }, message: { ...assistantMsg } });
+            this.emit({
+              sessionId,
+              conversationId,
+              conversationSummary: this.persist(conv),
+              runId,
+              type: 'tool_update',
+              toolCall: { ...record },
+              message: { ...assistantMsg },
+            });
           }
 
           try {
@@ -517,18 +639,25 @@ export class AiOrchestrator {
                 approved: true,
                 channel: 'ai_tool',
               },
-              meta: { runId, toolCallId: call.id, toolName: call.name, args: call.args },
+              meta: { runId, conversationId, toolCallId: call.id, toolName: call.name, args: call.args },
             });
-            // Keep full output in AuditLogger & tool card; cap only the LLM prompt window at 24KB
             const promptOutput = output.length > 24000 ? `${output.slice(0, 24000)}\n...[tronqué pour la fenêtre du modèle ; sortie complète dans Journaux & Audit]` : output;
             record.status = 'completed';
             record.output = output;
-            this.emit({ sessionId, runId, type: 'tool_update', toolCall: { ...record }, message: { ...assistantMsg } });
             mHistory.push({
               role: 'tool',
               toolCallId: call.id,
               toolName: call.name,
               content: promptOutput,
+            });
+            this.emit({
+              sessionId,
+              conversationId,
+              conversationSummary: this.persist(conv),
+              runId,
+              type: 'tool_update',
+              toolCall: { ...record },
+              message: { ...assistantMsg },
             });
           } catch (toolErr) {
             const errMsg = toolErr instanceof Error ? toolErr.message : String(toolErr);
@@ -543,16 +672,24 @@ export class AiOrchestrator {
               title: `Erreur outil IA : ${record.summary}`,
               message: errMsg,
               errorDetail: extractErrorDetail(toolErr),
-              meta: { runId, toolCallId: call.id, toolName: call.name, args: call.args },
+              meta: { runId, conversationId, toolCallId: call.id, toolName: call.name, args: call.args },
             });
             record.status = 'error';
             record.error = errMsg;
-            this.emit({ sessionId, runId, type: 'tool_update', toolCall: { ...record }, message: { ...assistantMsg } });
             mHistory.push({
               role: 'tool',
               toolCallId: call.id,
               toolName: call.name,
               content: JSON.stringify({ error: errMsg }),
+            });
+            this.emit({
+              sessionId,
+              conversationId,
+              conversationSummary: this.persist(conv),
+              runId,
+              type: 'tool_update',
+              toolCall: { ...record },
+              message: { ...assistantMsg },
             });
           }
         }
@@ -562,7 +699,14 @@ export class AiOrchestrator {
       if (!assistantMsg.content) {
         assistantMsg.content = 'Nombre maximum d’étapes atteint pour cette requête.';
       }
-      this.emit({ sessionId, runId, type: 'run_complete', message: { ...assistantMsg } });
+      this.emit({
+        sessionId,
+        conversationId,
+        conversationSummary: this.persist(conv),
+        runId,
+        type: 'run_complete',
+        message: { ...assistantMsg },
+      });
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       const sInfo = this.sessionManager.getSessionInfo(sessionId);
@@ -581,6 +725,7 @@ export class AiOrchestrator {
           : undefined),
         meta: {
           runId,
+          conversationId,
           provider: config.provider,
           model: config.model,
           baseUrl: config.baseUrl,
@@ -594,6 +739,8 @@ export class AiOrchestrator {
       }
       this.emit({
         sessionId,
+        conversationId,
+        conversationSummary: this.persist(conv),
         runId,
         type: 'run_error',
         error: errMsg,

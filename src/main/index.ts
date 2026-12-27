@@ -441,19 +441,33 @@ function registerIpcHandlers(): void {
   ipcMain.handle('termind:ai:listOllamaModels', (_e, baseUrl: string) =>
     aiOrchestrator.listOllamaModels(baseUrl)
   );
-  ipcMain.handle('termind:ai:sendPrompt', (_e, sessionId: string, prompt: string, currentCwd?: string) =>
-    aiOrchestrator.sendPrompt(sessionId, prompt, currentCwd)
+  ipcMain.handle('termind:ai:listConversations', (_e, profileId: string) =>
+    aiOrchestrator.listConversations(profileId)
+  );
+  ipcMain.handle('termind:ai:createConversation', (_e, profileId: string, title?: string) =>
+    aiOrchestrator.createConversation(profileId, title)
+  );
+  ipcMain.handle('termind:ai:getConversation', (_e, conversationId: string) =>
+    aiOrchestrator.getConversationDetail(conversationId)
+  );
+  ipcMain.handle('termind:ai:renameConversation', (_e, conversationId: string, title: string) =>
+    aiOrchestrator.renameConversation(conversationId, title)
+  );
+  ipcMain.handle('termind:ai:deleteConversation', (_e, conversationId: string) =>
+    aiOrchestrator.deleteConversation(conversationId)
+  );
+  ipcMain.handle('termind:ai:clearConversation', (_e, conversationId: string) =>
+    aiOrchestrator.clearConversation(conversationId)
+  );
+  ipcMain.handle(
+    'termind:ai:sendPrompt',
+    (_e, sessionId: string, conversationId: string, prompt: string, currentCwd?: string) =>
+      aiOrchestrator.sendPrompt(sessionId, conversationId, prompt, currentCwd)
   );
   ipcMain.handle(
     'termind:ai:resolveApproval',
     (_e, runId: string, toolCallId: string, approved: boolean, editedCommand?: string) =>
       aiOrchestrator.resolveApproval(runId, toolCallId, approved, editedCommand)
-  );
-  ipcMain.handle('termind:ai:clearHistory', (_e, sessionId: string) =>
-    aiOrchestrator.clearHistory(sessionId)
-  );
-  ipcMain.handle('termind:ai:getHistory', (_e, sessionId: string) =>
-    aiOrchestrator.getHistory(sessionId)
   );
 
   // Logs & Audit

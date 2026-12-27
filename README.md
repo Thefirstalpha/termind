@@ -53,6 +53,7 @@ Dès le premier lancement, un **serveur Linux de démonstration interactif (`pro
 ### Copilote IA multi-fournisseurs avec sécurité hybride
 - Compatible **Ollama (local)** (avec détection automatique des modèles installés), **OpenAI & endpoints compatibles** (OpenRouter, Groq, Mistral, DeepSeek, LM Studio, vLLM), **Anthropic Claude** et **Google Gemini**.
 - **15 outils d'administration réels** (métriques, audit sécurité, commandes, SFTP, fichiers, processus, `systemd`, Docker).
+- **Sessions multiples & historique persistant** : créez plusieurs conversations IA par serveur, renommez-les ou basculez de l'une à l'autre ; l'historique complet (messages, résultats d'outils et contexte modèle) est sauvegardé localement et restauré automatiquement à la reconnexion.
 - **Contrôle d'autonomie en 3 modes** :
   - **Hybride *(recommandé)*** : diagnostic lecture seule automatique, validation humaine obligatoire (avec édition possible de la commande) pour toute modification.
   - **Strict** : validation sur chaque outil.

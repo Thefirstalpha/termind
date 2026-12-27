@@ -5,12 +5,25 @@ import crypto from 'node:crypto';
 import type {
   AiConfig,
   AiConfigSavePayload,
+  AiConversationSummary,
+  AiMessage,
+  AiModelHistoryItem,
   MacroShortcut,
   MacroShortcutSavePayload,
   ServerEnvironment,
   ServerProfile,
   ServerProfileSavePayload,
 } from '../../shared/types';
+
+export interface StoredAiConversation {
+  id: string;
+  profileId: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  messages: AiMessage[];
+  modelHistory: AiModelHistoryItem[];
+}
 
 interface StoredProfile extends Omit<ServerProfile, 'hasPassword' | 'hasPassphrase'> {}
 
@@ -131,6 +144,7 @@ export class TermindStore {
   private secretsPath: string;
   private aiConfigPath: string;
   private macrosPath: string;
+  private aiConversationsPath: string;
 
   constructor() {
     this.dir = path.join(app.getPath('userData'), 'termind-data');
@@ -139,6 +153,7 @@ export class TermindStore {
     this.secretsPath = path.join(this.dir, 'secrets.json');
     this.aiConfigPath = path.join(this.dir, 'ai-config.json');
     this.macrosPath = path.join(this.dir, 'macros.json');
+    this.aiConversationsPath = path.join(this.dir, 'ai-conversations.json');
     this.ensureInitialized();
   }
 
@@ -162,6 +177,9 @@ export class TermindStore {
     }
     if (!fs.existsSync(this.macrosPath)) {
       this.writeJson(this.macrosPath, createDefaultMacros());
+    }
+    if (!fs.existsSync(this.aiConversationsPath)) {
+      this.writeJson(this.aiConversationsPath, []);
     }
   }
 
@@ -325,6 +343,12 @@ export class TermindStore {
     this.writeJson(this.profilesPath, filtered);
     this.deleteSecret(`profile:${id}:password`);
     this.deleteSecret(`profile:${id}:passphrase`);
+    // Also remove persisted AI conversations for the deleted profile
+    const convs = this.readJson<StoredAiConversation[]>(this.aiConversationsPath, []);
+    const kept = convs.filter((c) => c.profileId !== id);
+    if (kept.length !== convs.length) {
+      this.writeJson(this.aiConversationsPath, kept);
+    }
   }
 
   // --- AI Config ---
@@ -416,5 +440,114 @@ export class TermindStore {
       found.usageCount = (found.usageCount || 0) + 1;
       this.writeJson(this.macrosPath, list);
     }
+  }
+
+  // --- Persistent Multi-Session AI Conversations ---
+  private toConversationSummary(conv: StoredAiConversation): AiConversationSummary {
+    const lastMsg = conv.messages[conv.messages.length - 1];
+    const rawPreview = lastMsg?.content?.replace(/\s+/g, ' ').trim();
+    return {
+      id: conv.id,
+      profileId: conv.profileId,
+      title: conv.title,
+      createdAt: conv.createdAt,
+      updatedAt: conv.updatedAt,
+      messageCount: conv.messages.length,
+      preview: rawPreview ? rawPreview.slice(0, 80) : undefined,
+    };
+  }
+
+  private sanitizeConversation(conv: StoredAiConversation): StoredAiConversation {
+    return {
+      ...conv,
+      messages: (conv.messages ?? []).map((m) => ({
+        ...m,
+        isStreaming: false,
+        toolCalls: m.toolCalls?.map((tc) =>
+          tc.status === 'pending_approval' || tc.status === 'running'
+            ? { ...tc, status: 'rejected', error: tc.error || 'Interrompu lors de la fermeture précédente.' }
+            : tc
+        ),
+      })),
+      modelHistory: conv.modelHistory ?? [],
+    };
+  }
+
+  public listAiConversations(profileId: string): AiConversationSummary[] {
+    const all = this.readJson<StoredAiConversation[]>(this.aiConversationsPath, []);
+    return all
+      .filter((c) => c.profileId === profileId)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map((c) => this.toConversationSummary(c));
+  }
+
+  public createAiConversation(profileId: string, title?: string): AiConversationSummary {
+    const all = this.readJson<StoredAiConversation[]>(this.aiConversationsPath, []);
+    const now = Date.now();
+    const conv: StoredAiConversation = {
+      id: crypto.randomUUID(),
+      profileId,
+      title: title?.trim() || 'Nouvelle session',
+      createdAt: now,
+      updatedAt: now,
+      messages: [],
+      modelHistory: [],
+    };
+    all.push(conv);
+    this.writeJson(this.aiConversationsPath, all);
+    return this.toConversationSummary(conv);
+  }
+
+  public getAiConversation(conversationId: string, sanitize = true): StoredAiConversation | null {
+    const all = this.readJson<StoredAiConversation[]>(this.aiConversationsPath, []);
+    const found = all.find((c) => c.id === conversationId);
+    if (!found) return null;
+    return sanitize ? this.sanitizeConversation(found) : found;
+  }
+
+  public saveAiConversation(conv: StoredAiConversation): AiConversationSummary {
+    const all = this.readJson<StoredAiConversation[]>(this.aiConversationsPath, []);
+    const idx = all.findIndex((c) => c.id === conv.id);
+    const updated: StoredAiConversation = {
+      ...conv,
+      updatedAt: Date.now(),
+    };
+    if (idx >= 0) {
+      all[idx] = updated;
+    } else {
+      all.push(updated);
+    }
+    this.writeJson(this.aiConversationsPath, all);
+    return this.toConversationSummary(updated);
+  }
+
+  public renameAiConversation(conversationId: string, title: string): AiConversationSummary | null {
+    const all = this.readJson<StoredAiConversation[]>(this.aiConversationsPath, []);
+    const found = all.find((c) => c.id === conversationId);
+    if (!found) return null;
+    found.title = title.trim() || 'Session IA';
+    found.updatedAt = Date.now();
+    this.writeJson(this.aiConversationsPath, all);
+    return this.toConversationSummary(found);
+  }
+
+  public clearAiConversation(conversationId: string): AiConversationSummary | null {
+    const all = this.readJson<StoredAiConversation[]>(this.aiConversationsPath, []);
+    const found = all.find((c) => c.id === conversationId);
+    if (!found) return null;
+    found.messages = [];
+    found.modelHistory = [];
+    found.title = 'Nouvelle session';
+    found.updatedAt = Date.now();
+    this.writeJson(this.aiConversationsPath, all);
+    return this.toConversationSummary(found);
+  }
+
+  public deleteAiConversation(conversationId: string): void {
+    const all = this.readJson<StoredAiConversation[]>(this.aiConversationsPath, []);
+    this.writeJson(
+      this.aiConversationsPath,
+      all.filter((c) => c.id !== conversationId)
+    );
   }
 }
