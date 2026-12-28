@@ -307,9 +307,28 @@ const ToolCallCard: React.FC<{
               {isShellTool ? (
                 <div className="field">
                   <label htmlFor={`cmd-${tc.id}`}>Commande à exécuter (modifiable)</label>
-                  <input
+                  <textarea
                     id={`cmd-${tc.id}`}
                     className="input-box mono"
+                    spellCheck={false}
+                    rows={Math.min(
+                      10,
+                      Math.max(
+                        2,
+                        Math.ceil(editedCmd.length / 54) + (editedCmd.match(/\n/g)?.length ?? 0)
+                      )
+                    )}
+                    style={{
+                      height: 'auto',
+                      minHeight: 52,
+                      maxHeight: 260,
+                      padding: '7px 9px',
+                      fontSize: 11.5,
+                      lineHeight: 1.45,
+                      whiteSpace: 'pre-wrap',
+                      wordBreak: 'break-word',
+                      resize: 'vertical',
+                    }}
                     value={editedCmd}
                     onChange={(e) => setEditedCmd(e.target.value)}
                   />
@@ -426,6 +445,26 @@ const ToolCallCard: React.FC<{
                 </button>
               </div>
             </>
+          )}
+
+          {!isPending && isShellTool && Boolean(tc.args.command) && (
+            <pre
+              className="mono"
+              style={{
+                margin: 0,
+                padding: '6px 8px',
+                background: '#0b1220',
+                border: '1px solid var(--border)',
+                borderRadius: 6,
+                fontSize: 11,
+                color: '#7dd3fc',
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-word',
+                userSelect: 'text',
+              }}
+            >
+              $ {String(tc.args.command)}
+            </pre>
           )}
 
           {isRunning && !tc.output && (
