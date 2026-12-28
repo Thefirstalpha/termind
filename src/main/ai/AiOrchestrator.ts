@@ -1173,9 +1173,40 @@ export class AiOrchestrator {
     }
   }
 
-  private combineSignal(abortSignal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
-    const timeoutSig = AbortSignal.timeout(timeoutMs);
-    return abortSignal ? AbortSignal.any([abortSignal, timeoutSig]) : timeoutSig;
+  private async fetchWithTimeout(
+    url: string,
+    init: Omit<RequestInit, 'signal'>,
+    abortSignal: AbortSignal | undefined,
+    timeoutMs: number
+  ): Promise<Response> {
+    const controller = new AbortController();
+    let timedOut = false;
+    const onExternalAbort = () => controller.abort();
+    if (abortSignal) {
+      if (abortSignal.aborted) {
+        controller.abort();
+      } else {
+        abortSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+
+    try {
+      return await fetch(url, { ...init, signal: controller.signal });
+    } catch (err) {
+      if (timedOut && !abortSignal?.aborted) {
+        throw new Error(
+          `Délai d’attente dépassé (${Math.round(timeoutMs / 1000)} s) — le moteur IA n’a pas répondu à temps. Cliquez sur Réessayer ou choisissez un modèle plus rapide.`
+        );
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      abortSignal?.removeEventListener('abort', onExternalAbort);
+    }
   }
 
   private async callOpenAi(
@@ -1221,20 +1252,24 @@ export class AiOrchestrator {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (config.apiKey) headers.Authorization = `Bearer ${config.apiKey}`;
 
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        model: config.model || 'gpt-4o-mini',
-        temperature: config.temperature,
-        messages,
-        tools: TOOL_SCHEMAS.map((t) => ({
-          type: 'function',
-          function: { name: t.name, description: t.description, parameters: t.parameters },
-        })),
-      }),
-      signal: this.combineSignal(abortSignal, 60000),
-    });
+    const res = await this.fetchWithTimeout(
+      endpoint,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: config.model || 'gpt-4o-mini',
+          temperature: config.temperature,
+          messages,
+          tools: TOOL_SCHEMAS.map((t) => ({
+            type: 'function',
+            function: { name: t.name, description: t.description, parameters: t.parameters },
+          })),
+        }),
+      },
+      abortSignal,
+      180000
+    );
 
     if (!res.ok) {
       const txt = await res.text();
@@ -1299,27 +1334,31 @@ export class AiOrchestrator {
       }
     }
 
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': config.apiKey,
-        'anthropic-version': '2023-06-01',
+    const res = await this.fetchWithTimeout(
+      endpoint,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': config.apiKey,
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify({
+          model: config.model || 'claude-sonnet-4-20250514',
+          max_tokens: 4096,
+          temperature: config.temperature,
+          system: systemPrompt,
+          messages,
+          tools: TOOL_SCHEMAS.map((t) => ({
+            name: t.name,
+            description: t.description,
+            input_schema: t.parameters,
+          })),
+        }),
       },
-      body: JSON.stringify({
-        model: config.model || 'claude-sonnet-4-20250514',
-        max_tokens: 4096,
-        temperature: config.temperature,
-        system: systemPrompt,
-        messages,
-        tools: TOOL_SCHEMAS.map((t) => ({
-          name: t.name,
-          description: t.description,
-          input_schema: t.parameters,
-        })),
-      }),
-      signal: this.combineSignal(abortSignal, 60000),
-    });
+      abortSignal,
+      180000
+    );
 
     if (!res.ok) {
       const txt = await res.text();
@@ -1392,28 +1431,32 @@ export class AiOrchestrator {
       }
     }
 
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': config.apiKey,
+    const res = await this.fetchWithTimeout(
+      endpoint,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': config.apiKey,
+        },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents,
+          generationConfig: { temperature: config.temperature },
+          tools: [
+            {
+              functionDeclarations: TOOL_SCHEMAS.map((t) => ({
+                name: t.name,
+                description: t.description,
+                parameters: t.parameters,
+              })),
+            },
+          ],
+        }),
       },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents,
-        generationConfig: { temperature: config.temperature },
-        tools: [
-          {
-            functionDeclarations: TOOL_SCHEMAS.map((t) => ({
-              name: t.name,
-              description: t.description,
-              parameters: t.parameters,
-            })),
-          },
-        ],
-      }),
-      signal: this.combineSignal(abortSignal, 60000),
-    });
+      abortSignal,
+      180000
+    );
 
     if (!res.ok) {
       const txt = await res.text();
@@ -1484,21 +1527,25 @@ export class AiOrchestrator {
       }
     }
 
-    const res = await fetch(`${base}/api/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: config.model || 'llama3.1:8b',
-        stream: false,
-        options: { temperature: config.temperature },
-        messages,
-        tools: TOOL_SCHEMAS.map((t) => ({
-          type: 'function',
-          function: { name: t.name, description: t.description, parameters: t.parameters },
-        })),
-      }),
-      signal: this.combineSignal(abortSignal, 90000),
-    });
+    const res = await this.fetchWithTimeout(
+      `${base}/api/chat`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: config.model || 'llama3.1:8b',
+          stream: false,
+          options: { temperature: config.temperature },
+          messages,
+          tools: TOOL_SCHEMAS.map((t) => ({
+            type: 'function',
+            function: { name: t.name, description: t.description, parameters: t.parameters },
+          })),
+        }),
+      },
+      abortSignal,
+      180000
+    );
 
     if (!res.ok) {
       const txt = await res.text();
