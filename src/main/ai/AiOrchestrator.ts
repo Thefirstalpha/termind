@@ -55,7 +55,12 @@ interface ModelTurnResult {
 type InternalHistoryItem = AiModelHistoryItem;
 
 interface PendingApproval {
-  resolve: (decision: { approved: boolean; editedCommand?: string }) => void;
+  resolve: (decision: {
+    approved: boolean;
+    editedCommand?: string;
+    useSudo?: boolean;
+    sudoPassword?: string;
+  }) => void;
 }
 
 const TOOL_SCHEMAS: ToolSchema[] = [
@@ -111,12 +116,18 @@ const TOOL_SCHEMAS: ToolSchema[] = [
   },
   {
     name: 'write_file',
-    description: 'Écrit ou met à jour le contenu complet d’un fichier sur le serveur via SFTP.',
+    description:
+      'Écrit ou met à jour le contenu complet d’un fichier sur le serveur (via SFTP, ou via sudo pour les fichiers système protégés).',
     parameters: {
       type: 'object',
       properties: {
         path: { type: 'string', description: 'Chemin absolu du fichier cible.' },
         content: { type: 'string', description: 'Nouveau contenu complet du fichier.' },
+        use_sudo: {
+          type: 'boolean',
+          description:
+            'Mettre à true pour écrire un fichier protégé appartenant à root (/etc/..., /var/..., /usr/...) avec sudo.',
+        },
         reason: { type: 'string', description: 'Raison de la modification.' },
       },
       required: ['path', 'content'],
@@ -216,7 +227,9 @@ function summarizeToolCall(name: string, args: Record<string, unknown>): string 
     case 'read_file':
       return `Lire ${String(args.path ?? '')}`;
     case 'write_file':
-      return `Écrire ${String(args.path ?? '')}`;
+      return args.use_sudo
+        ? `sudo écrire ${String(args.path ?? '')}`
+        : `Écrire ${String(args.path ?? '')}`;
     case 'list_processes':
       return 'Lister les processus actifs';
     case 'kill_process':
@@ -326,13 +339,19 @@ export class AiOrchestrator {
     runId: string,
     toolCallId: string,
     approved: boolean,
-    editedCommand?: string
+    editedCommand?: string,
+    options?: { useSudo?: boolean; sudoPassword?: string }
   ): void {
     const key = `${runId}:${toolCallId}`;
     const pending = this.pendingApprovals.get(key);
     if (pending) {
       this.pendingApprovals.delete(key);
-      pending.resolve({ approved, editedCommand });
+      pending.resolve({
+        approved,
+        editedCommand,
+        useSudo: options?.useSudo,
+        sudoPassword: options?.sudoPassword,
+      });
     }
   }
 
@@ -537,6 +556,7 @@ export class AiOrchestrator {
       `Règles importantes :`,
       `- Commence toujours par diagnostiquer avec les outils de lecture avant de proposer une action corrective.`,
       `- Utilise 'run_read_command' pour les diagnostics lecture seule, et 'run_command' (ou les outils dédiés manage_service/manage_docker/write_file/kill_process) pour les modifications.`,
+      `- Pour créer ou modifier un fichier système protégé (/etc/..., /var/..., /usr/...), utilise 'write_file' avec 'use_sudo: true' (Termind gère automatiquement l'élévation sudo après validation utilisateur).`,
       `- Ne fabrique jamais de sorties de commande : appelle toujours les outils réels.`,
       `- Si l'utilisateur refuse une action, respecte son choix et propose une alternative si pertinent.`,
       ``,
@@ -756,6 +776,8 @@ export class AiOrchestrator {
           assistantMsg.phaseStartedAt = Date.now();
           emitSnapshot(true, 'message_update');
 
+          let approvalSudoPassword: string | undefined;
+
           if (needsApproval) {
             const sInfo = this.sessionManager.getSessionInfo(sessionId);
             this.logger.log({
@@ -783,7 +805,12 @@ export class AiOrchestrator {
               type: 'tool_pending',
               toolCall: { ...record },
             });
-            const decision = await new Promise<{ approved: boolean; editedCommand?: string }>((resolve) => {
+            const decision = await new Promise<{
+              approved: boolean;
+              editedCommand?: string;
+              useSudo?: boolean;
+              sudoPassword?: string;
+            }>((resolve) => {
               this.pendingApprovals.set(`${runId}:${call.id}`, { resolve });
             });
 
@@ -829,6 +856,14 @@ export class AiOrchestrator {
               call.args.command = decision.editedCommand;
               record.args = { ...call.args };
               record.summary = summarizeToolCall(call.name, call.args);
+            }
+            if (call.name === 'write_file' && typeof decision.useSudo === 'boolean') {
+              call.args.use_sudo = decision.useSudo;
+              record.args = { ...call.args };
+              record.summary = summarizeToolCall(call.name, call.args);
+            }
+            if (decision.sudoPassword) {
+              approvalSudoPassword = decision.sudoPassword;
             }
             this.logger.log({
               level: 'security',
@@ -886,7 +921,8 @@ export class AiOrchestrator {
               call.name,
               call.args,
               onLiveChunk,
-              controller.signal
+              controller.signal,
+              approvalSudoPassword
             );
             if (liveTimer) {
               clearTimeout(liveTimer);
@@ -1023,12 +1059,36 @@ export class AiOrchestrator {
     }
   }
 
+  private resolveSudoPassword(sessionId: string, provided?: string): string | undefined {
+    if (provided && provided.length > 0) return provided;
+    const info = this.sessionManager.getSessionInfo(sessionId);
+    const secrets = this.store.listTerminalSecrets();
+    const isSudoSecret = (s: { category?: string; name: string }) =>
+      /sudo|root/i.test(s.category || '') || /\bsudo\b/i.test(s.name);
+
+    const profileMatch = info
+      ? secrets.find((s) => s.scopeProfileId === info.profileId && isSudoSecret(s))
+      : undefined;
+    const globalMatch = secrets.find((s) => !s.scopeProfileId && isSudoSecret(s));
+    const chosen = profileMatch ?? globalMatch;
+    if (chosen) {
+      const decrypted = this.store.getTerminalSecretValue(chosen.id);
+      if (decrypted?.value) return decrypted.value;
+    }
+    if (info?.profileId) {
+      const prof = this.store.getProfileWithSecrets(info.profileId);
+      if (prof?.password) return prof.password;
+    }
+    return undefined;
+  }
+
   private async executeTool(
     sessionId: string,
     name: string,
     args: Record<string, unknown>,
     onOutput?: (chunk: string) => void,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    providedSudoPassword?: string
   ): Promise<{ output: string; exitCode?: number }> {
     const driver = this.sessionManager.getDriver(sessionId);
 
@@ -1040,14 +1100,23 @@ export class AiOrchestrator {
       }
       case 'run_read_command':
       case 'run_command': {
-        const cmd = String(args.command ?? '').trim();
+        let cmd = String(args.command ?? '').trim();
         if (!cmd) throw new Error('Commande vide.');
+        let stdinSecret: string | undefined;
+        if (/(?:^|\s)sudo\s+(?!-[^\s]*[nS])/.test(cmd)) {
+          const sudoPw = this.resolveSudoPassword(sessionId, providedSudoPassword);
+          if (sudoPw) {
+            cmd = cmd.replace(/(^|\s)sudo\s+/g, "$1sudo -S -p '' ");
+            stdinSecret = `${sudoPw}\n`;
+          }
+        }
         const res = await driver.execCommand(cmd, 60000, {
           source: 'ai',
           channel: 'ai_tool',
-          label: `IA $ ${cmd}`,
+          label: `IA $ ${String(args.command ?? '').trim()}`,
           onOutput: onOutput ? (chunk) => onOutput(chunk) : undefined,
           signal,
+          stdinSecret,
         });
         return {
           exitCode: res.exitCode,
@@ -1086,10 +1155,28 @@ export class AiOrchestrator {
       case 'write_file': {
         const filePath = String(args.path || '');
         const content = String(args.content ?? '');
-        await driver.sftpWriteFile(filePath, content);
-        return {
-          output: `Fichier ${filePath} enregistré avec succès (${Buffer.byteLength(content, 'utf-8')} octets).`,
-        };
+        const useSudo = Boolean(args.use_sudo);
+        if (useSudo) {
+          const sudoPw = this.resolveSudoPassword(sessionId, providedSudoPassword);
+          await driver.sftpWriteFileSudo(filePath, content, sudoPw);
+          return {
+            output: `Fichier ${filePath} enregistré avec sudo (${Buffer.byteLength(content, 'utf-8')} octets).`,
+          };
+        }
+        try {
+          await driver.sftpWriteFile(filePath, content);
+          return {
+            output: `Fichier ${filePath} enregistré avec succès (${Buffer.byteLength(content, 'utf-8')} octets).`,
+          };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/permission denied|EACCES/i.test(msg)) {
+            throw new Error(
+              `Permission refusée sur ${filePath}. Relancez write_file avec use_sudo: true pour demander l’écriture avec sudo.`
+            );
+          }
+          throw err;
+        }
       }
       case 'list_processes': {
         const procs = await driver.listProcesses();

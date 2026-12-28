@@ -2015,8 +2015,8 @@ export const App: React.FC = () => {
             onRetry={() => void handleRetryAi()}
             onContinueMaxSteps={(extraSteps) => void handleContinueAi(extraSteps)}
             onAbortRun={(runId) => void window.termind.aiAbort(runId)}
-            onResolveApproval={(runId, toolCallId, approved, editedCommand) => {
-              void window.termind.aiResolveApproval(runId, toolCallId, approved, editedCommand);
+            onResolveApproval={(runId, toolCallId, approved, editedCommand, options) => {
+              void window.termind.aiResolveApproval(runId, toolCallId, approved, editedCommand, options);
             }}
             onClearHistory={async () => {
               if (!activeConversationId) return;

@@ -718,7 +718,13 @@ export interface TermindApi {
     currentCwd?: string
   ) => Promise<{ runId: string; conversationId: string; summary: AiConversationSummary }>;
   aiAbort: (runId: string) => Promise<void>;
-  aiResolveApproval: (runId: string, toolCallId: string, approved: boolean, editedCommand?: string) => Promise<void>;
+  aiResolveApproval: (
+    runId: string,
+    toolCallId: string,
+    approved: boolean,
+    editedCommand?: string,
+    options?: { useSudo?: boolean; sudoPassword?: string }
+  ) => Promise<void>;
 
   // Logs & Audit
   listLogs: () => Promise<LogEntry[]>;

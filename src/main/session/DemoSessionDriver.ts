@@ -928,6 +928,22 @@ systemctl is-active nginx postgresql docker
     });
   }
 
+  public async sftpWriteFileSudo(
+    filePath: string,
+    content: string,
+    _sudoPassword?: string
+  ): Promise<void> {
+    const existing = this.vfs.get(filePath);
+    this.vfs.set(filePath, {
+      isDirectory: false,
+      content,
+      mode: existing?.mode ?? 0o644,
+      owner: existing?.owner ?? 'root',
+      group: existing?.group ?? 'root',
+      modifiedAt: Date.now(),
+    });
+  }
+
   public async sftpMkdir(dirPath: string): Promise<void> {
     this.vfs.set(dirPath, {
       isDirectory: true,

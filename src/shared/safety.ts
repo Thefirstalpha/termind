@@ -146,10 +146,19 @@ export function classifyAiTool(
 
     case 'write_file': {
       const filePath = String(args.path ?? '');
+      const useSudo = Boolean(args.use_sudo);
       if (/^\/(etc\/(passwd|shadow|sudoers|fstab|ssh\/sshd_config)|boot\/)/.test(filePath)) {
-        return { level: 'critical', reason: `Modification d’un fichier système critique (${filePath})` };
+        return {
+          level: 'critical',
+          reason: `Modification${useSudo ? ' sudo' : ''} d’un fichier système critique (${filePath})`,
+        };
       }
-      return { level: 'moderate', reason: `Écriture du fichier ${filePath}` };
+      return {
+        level: 'moderate',
+        reason: useSudo
+          ? `Écriture privilégiée (sudo) du fichier ${filePath}`
+          : `Écriture du fichier ${filePath}`,
+      };
     }
 
     case 'manage_service': {

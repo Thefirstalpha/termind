@@ -59,7 +59,8 @@ interface AiCopilotPanelProps {
     runId: string,
     toolCallId: string,
     approved: boolean,
-    editedCommand?: string
+    editedCommand?: string,
+    options?: { useSudo?: boolean; sudoPassword?: string }
   ) => void;
   onClearHistory: () => void;
   onOpenLogs: () => void;
@@ -181,7 +182,8 @@ const ToolCallCard: React.FC<{
     runId: string,
     toolCallId: string,
     approved: boolean,
-    editedCommand?: string
+    editedCommand?: string,
+    options?: { useSudo?: boolean; sudoPassword?: string }
   ) => void;
 }> = ({ tc, runId, onResolveApproval }) => {
   const isRunning = tc.status === 'running';
@@ -189,6 +191,10 @@ const ToolCallCard: React.FC<{
     tc.status === 'pending_approval' || tc.status === 'running'
   );
   const [editedCmd, setEditedCmd] = useState(String(tc.args.command ?? ''));
+  const [useSudoWrite, setUseSudoWrite] = useState(() =>
+    Boolean(tc.args.use_sudo) || /^\/(etc|usr|var|opt|lib|boot|root)\//.test(String(tc.args.path ?? ''))
+  );
+  const [sudoPassword, setSudoPassword] = useState('');
   const outputRef = useRef<HTMLPreElement>(null);
   const liveElapsed = useElapsedMs(tc.startedAt, isRunning);
 
@@ -344,12 +350,55 @@ const ToolCallCard: React.FC<{
                 </pre>
               )}
 
+              {tc.name === 'write_file' && (
+                <label
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    fontSize: 11.5,
+                    color: 'var(--text-primary)',
+                    cursor: 'pointer',
+                    userSelect: 'none',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={useSudoWrite}
+                    onChange={(e) => setUseSudoWrite(e.target.checked)}
+                  />
+                  <span>Autoriser l’écriture avec <strong>sudo</strong> (root)</span>
+                </label>
+              )}
+
+              {((tc.name === 'write_file' && useSudoWrite) ||
+                (isShellTool && /\bsudo\b/.test(editedCmd))) && (
+                <div className="field" style={{ gap: 3 }}>
+                  <label htmlFor={`sudo-${tc.id}`} style={{ fontSize: 11 }}>
+                    Mot de passe sudo (optionnel — utilise le Coffre / NOPASSWD si vide)
+                  </label>
+                  <input
+                    id={`sudo-${tc.id}`}
+                    type="password"
+                    className="input-box mono"
+                    style={{ height: 28, fontSize: 11.5 }}
+                    placeholder="Laisser vide pour utiliser le Coffre (Ctrl+Shift+P) ou sudo sans mot de passe"
+                    value={sudoPassword}
+                    onChange={(e) => setSudoPassword(e.target.value)}
+                    autoComplete="off"
+                  />
+                </div>
+              )}
+
               <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
                 <button
                   type="button"
                   className="btn btn-sm"
                   disabled={!runId}
-                  onClick={() => runId && onResolveApproval(runId, tc.id, false)}
+                  onClick={() => {
+                    setSudoPassword('');
+                    if (runId) onResolveApproval(runId, tc.id, false);
+                  }}
                 >
                   <X size={12} /> Refuser
                 </button>
@@ -357,17 +406,23 @@ const ToolCallCard: React.FC<{
                   type="button"
                   className={`btn btn-sm ${isCritical ? 'btn-danger' : 'btn-ok'}`}
                   disabled={!runId}
-                  onClick={() =>
-                    runId &&
+                  onClick={() => {
+                    if (!runId) return;
+                    const pw = sudoPassword || undefined;
+                    setSudoPassword('');
                     onResolveApproval(
                       runId,
                       tc.id,
                       true,
-                      isShellTool ? editedCmd : undefined
-                    )
-                  }
+                      isShellTool ? editedCmd : undefined,
+                      {
+                        useSudo: tc.name === 'write_file' ? useSudoWrite : undefined,
+                        sudoPassword: pw,
+                      }
+                    );
+                  }}
                 >
-                  <Check size={12} /> Approuver & Exécuter
+                  <Check size={12} /> {tc.name === 'write_file' && useSudoWrite ? 'Approuver (sudo)' : 'Approuver & Exécuter'}
                 </button>
               </div>
             </>

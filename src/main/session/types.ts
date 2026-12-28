@@ -20,6 +20,8 @@ export interface ExecAuditOptions {
   label?: string;
   onOutput?: (chunk: string, stream: 'stdout' | 'stderr') => void;
   signal?: AbortSignal;
+  /** Secret sent to command stdin (e.g. sudo -S password). NEVER logged. */
+  stdinSecret?: string;
 }
 
 export interface DriverCallbacks {
@@ -54,6 +56,7 @@ export interface ServerSessionDriver {
   sftpList(dirPath: string): Promise<{ path: string; entries: SftpEntry[] }>;
   sftpReadFile(filePath: string): Promise<{ content: string; size: number; encoding: string }>;
   sftpWriteFile(filePath: string, content: string): Promise<void>;
+  sftpWriteFileSudo(filePath: string, content: string, sudoPassword?: string): Promise<void>;
   sftpMkdir(dirPath: string): Promise<void>;
   sftpRename(oldPath: string, newPath: string): Promise<void>;
   sftpDelete(targetPath: string, isDirectory: boolean): Promise<void>;

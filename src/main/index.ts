@@ -601,8 +601,14 @@ function registerIpcHandlers(): void {
   ipcMain.handle('termind:ai:abort', (_e, runId: string) => aiOrchestrator.abortRun(runId));
   ipcMain.handle(
     'termind:ai:resolveApproval',
-    (_e, runId: string, toolCallId: string, approved: boolean, editedCommand?: string) =>
-      aiOrchestrator.resolveApproval(runId, toolCallId, approved, editedCommand)
+    (
+      _e,
+      runId: string,
+      toolCallId: string,
+      approved: boolean,
+      editedCommand?: string,
+      options?: { useSudo?: boolean; sudoPassword?: string }
+    ) => aiOrchestrator.resolveApproval(runId, toolCallId, approved, editedCommand, options)
   );
 
   // Logs & Audit

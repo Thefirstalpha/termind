@@ -480,6 +480,10 @@ export class SshSessionDriver implements ServerSessionDriver {
             return;
           }
           activeStream = stream;
+          if (audit?.stdinSecret !== undefined) {
+            stream.write(audit.stdinSecret);
+            stream.end();
+          }
           stream.on('data', (chunk: Buffer) => {
             const txt = chunk.toString('utf-8');
             stdout += txt;
@@ -650,6 +654,62 @@ export class SshSessionDriver implements ServerSessionDriver {
       stream.on('close', () => resolve());
       stream.end(Buffer.from(content, 'utf-8'));
     });
+  }
+
+  public async sftpWriteFileSudo(
+    filePath: string,
+    content: string,
+    sudoPassword?: string
+  ): Promise<void> {
+    const tmpPath = `/tmp/.termind-sudo-${crypto.randomUUID()}.tmp`;
+    const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
+
+    // Stage content into a private 0600 temp file (via SFTP, fallback to base64 over SSH exec)
+    try {
+      const sftp = await this.getSftp();
+      await new Promise<void>((resolve, reject) => {
+        const stream = sftp.createWriteStream(tmpPath, { mode: 0o600 });
+        stream.on('error', reject);
+        stream.on('close', () => resolve());
+        stream.end(Buffer.from(content, 'utf-8'));
+      });
+    } catch {
+      const b64 = Buffer.from(content, 'utf-8').toString('base64');
+      const stageRes = await this.execCommand(
+        `umask 077 && base64 -d > ${q(tmpPath)}`,
+        20000,
+        { silent: true, stdinSecret: `${b64}\n` }
+      );
+      if (stageRes.exitCode !== 0) {
+        throw new Error(`Impossible de préparer le fichier temporaire : ${stageRes.stderr || stageRes.stdout}`);
+      }
+    }
+
+    try {
+      // Preserve existing file permissions/ownership when overwriting via `cat "$1" > "$2"`
+      const copyCmd = `sh -c 'mkdir -p "$(dirname "$2")" && cat "$1" > "$2"' _ ${q(tmpPath)} ${q(filePath)}`;
+      const sudoCmd = sudoPassword
+        ? `sudo -S -p '' ${copyCmd}`
+        : `sudo -n ${copyCmd}`;
+      const res = await this.execCommand(sudoCmd, 25000, {
+        source: 'ai',
+        channel: 'ai_tool',
+        label: `sudo write_file ${filePath}`,
+        stdinSecret: sudoPassword ? `${sudoPassword}\n` : undefined,
+      });
+
+      if (res.exitCode !== 0) {
+        const errText = (res.stderr || res.stdout || '').trim();
+        if (!sudoPassword && /(password is required|a terminal is required|a password is required)/i.test(errText)) {
+          throw new Error(
+            'sudo requiert un mot de passe. Enregistrez un mot de passe de catégorie "sudo" dans le Coffre (Ctrl+Shift+P) ou saisissez-le lors de l’approbation.'
+          );
+        }
+        throw new Error(`Échec écriture sudo sur ${filePath} (exit ${res.exitCode}) : ${errText}`);
+      }
+    } finally {
+      await this.execCommand(`rm -f ${q(tmpPath)}`, 5000, { silent: true }).catch(() => undefined);
+    }
   }
 
   public async sftpMkdir(dirPath: string): Promise<void> {
