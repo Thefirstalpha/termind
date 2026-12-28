@@ -1252,28 +1252,40 @@ export class AiOrchestrator {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (config.apiKey) headers.Authorization = `Bearer ${config.apiKey}`;
 
-    const res = await this.fetchWithTimeout(
-      endpoint,
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          model: config.model || 'gpt-4o-mini',
-          temperature: config.temperature,
-          messages,
-          tools: TOOL_SCHEMAS.map((t) => ({
-            type: 'function',
-            function: { name: t.name, description: t.description, parameters: t.parameters },
-          })),
-        }),
-      },
-      abortSignal,
-      180000
-    );
+    const model = config.model || 'gpt-4o-mini';
+    const sendOpenAi = (includeTemp: boolean) =>
+      this.fetchWithTimeout(
+        endpoint,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            model,
+            ...(includeTemp ? { temperature: config.temperature } : {}),
+            messages,
+            tools: TOOL_SCHEMAS.map((t) => ({
+              type: 'function',
+              function: { name: t.name, description: t.description, parameters: t.parameters },
+            })),
+          }),
+        },
+        abortSignal,
+        180000
+      );
+
+    const skipTempByDefault = /^(o[134]|gpt-5)/i.test(model);
+    let res = await sendOpenAi(!skipTempByDefault);
 
     if (!res.ok) {
       const txt = await res.text();
-      throw new ProviderHttpError('OpenAI', res.status, txt, endpoint);
+      if (!skipTempByDefault && res.status === 400 && /temperature/i.test(txt)) {
+        res = await sendOpenAi(false);
+        if (!res.ok) {
+          throw new ProviderHttpError('OpenAI', res.status, await res.text(), endpoint);
+        }
+      } else {
+        throw new ProviderHttpError('OpenAI', res.status, txt, endpoint);
+      }
     }
 
     const data = (await res.json()) as {
@@ -1334,35 +1346,48 @@ export class AiOrchestrator {
       }
     }
 
-    const res = await this.fetchWithTimeout(
-      endpoint,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': config.apiKey,
-          'anthropic-version': '2023-06-01',
+    const model = config.model || 'claude-sonnet-4-20250514';
+    const sendAnthropic = (includeTemp: boolean) =>
+      this.fetchWithTimeout(
+        endpoint,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': config.apiKey!,
+            'anthropic-version': '2023-06-01',
+          },
+          body: JSON.stringify({
+            model,
+            max_tokens: 4096,
+            ...(includeTemp ? { temperature: config.temperature } : {}),
+            system: systemPrompt,
+            messages,
+            tools: TOOL_SCHEMAS.map((t) => ({
+              name: t.name,
+              description: t.description,
+              input_schema: t.parameters,
+            })),
+          }),
         },
-        body: JSON.stringify({
-          model: config.model || 'claude-sonnet-4-20250514',
-          max_tokens: 4096,
-          temperature: config.temperature,
-          system: systemPrompt,
-          messages,
-          tools: TOOL_SCHEMAS.map((t) => ({
-            name: t.name,
-            description: t.description,
-            input_schema: t.parameters,
-          })),
-        }),
-      },
-      abortSignal,
-      180000
-    );
+        abortSignal,
+        180000
+      );
+
+    // Newer Claude models (4.6+, 4.7+, 5+) deprecate temperature; also auto-retry without it if 400 mentions temperature
+    const skipTempByDefault = /claude-(?:opus|sonnet|haiku)-(?:4-[6-9]|[5-9])/i.test(model);
+    let res = await sendAnthropic(!skipTempByDefault);
 
     if (!res.ok) {
       const txt = await res.text();
-      throw new ProviderHttpError('Anthropic', res.status, txt, endpoint);
+      if (!skipTempByDefault && res.status === 400 && /temperature/i.test(txt)) {
+        res = await sendAnthropic(false);
+        if (!res.ok) {
+          throw new ProviderHttpError('Anthropic', res.status, await res.text(), endpoint);
+        }
+      } else {
+        throw new ProviderHttpError('Anthropic', res.status, txt, endpoint);
+      }
     }
 
     const data = (await res.json()) as {
