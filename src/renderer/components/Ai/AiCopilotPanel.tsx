@@ -55,12 +55,13 @@ interface AiCopilotPanelProps {
   onRetry: () => void;
   onContinueMaxSteps: (extraSteps: number) => void;
   onAbortRun: (runId: string) => void;
+  onKillTool: (runId: string, toolCallId: string) => void;
   onResolveApproval: (
     runId: string,
     toolCallId: string,
     approved: boolean,
     editedCommand?: string,
-    options?: { useSudo?: boolean; sudoPassword?: string }
+    options?: { useSudo?: boolean; sudoPassword?: string; noTimeout?: boolean }
   ) => void;
   onClearHistory: () => void;
   onOpenLogs: () => void;
@@ -178,14 +179,15 @@ const AiPhaseBanner: React.FC<{ msg: AiMessage }> = ({ msg }) => {
 const ToolCallCard: React.FC<{
   tc: AiToolCallRecord;
   runId: string | null;
+  onKillTool: (runId: string, toolCallId: string) => void;
   onResolveApproval: (
     runId: string,
     toolCallId: string,
     approved: boolean,
     editedCommand?: string,
-    options?: { useSudo?: boolean; sudoPassword?: string }
+    options?: { useSudo?: boolean; sudoPassword?: string; noTimeout?: boolean }
   ) => void;
-}> = ({ tc, runId, onResolveApproval }) => {
+}> = ({ tc, runId, onKillTool, onResolveApproval }) => {
   const isRunning = tc.status === 'running';
   const [expanded, setExpanded] = useState(
     tc.status === 'pending_approval' || tc.status === 'running'
@@ -194,6 +196,7 @@ const ToolCallCard: React.FC<{
   const [useSudoWrite, setUseSudoWrite] = useState(() =>
     Boolean(tc.args.use_sudo) || /^\/(etc|usr|var|opt|lib|boot|root)\//.test(String(tc.args.path ?? ''))
   );
+  const [noTimeout, setNoTimeout] = useState(() => Boolean(tc.noTimeout));
   const [sudoPassword, setSudoPassword] = useState('');
   const outputRef = useRef<HTMLPreElement>(null);
   const liveElapsed = useElapsedMs(tc.startedAt, isRunning);
@@ -251,6 +254,11 @@ const ToolCallCard: React.FC<{
           {isRunning && (
             <span className="badge badge-info" style={{ fontSize: 9.5, padding: '0 5px', gap: 4 }}>
               <span className="ai-live-dot" /> LIVE
+            </span>
+          )}
+          {tc.noTimeout && (
+            <span className="badge badge-muted" style={{ fontSize: 9.5, padding: '0 5px' }}>
+              No limit
             </span>
           )}
           {typeof displayDuration === 'number' && displayDuration > 0 && (
@@ -369,6 +377,29 @@ const ToolCallCard: React.FC<{
                 </pre>
               )}
 
+              {isShellTool && (
+                <label
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    fontSize: 11.5,
+                    color: 'var(--text-primary)',
+                    cursor: 'pointer',
+                    userSelect: 'none',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={noTimeout}
+                    onChange={(e) => setNoTimeout(e.target.checked)}
+                  />
+                  <span>
+                    Sans limite de temps (<strong>No limit</strong> — désactive le timeout 60s)
+                  </span>
+                </label>
+              )}
+
               {tc.name === 'write_file' && (
                 <label
                   style={{
@@ -437,6 +468,7 @@ const ToolCallCard: React.FC<{
                       {
                         useSudo: tc.name === 'write_file' ? useSudoWrite : undefined,
                         sudoPassword: pw,
+                        noTimeout: isShellTool ? noTimeout : undefined,
                       }
                     );
                   }}
@@ -507,6 +539,24 @@ const ToolCallCard: React.FC<{
             </pre>
           )}
 
+          {isRunning && runId && (
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                {tc.noTimeout
+                  ? 'Mode sans limite actif — utilisez Kill si la commande se bloque.'
+                  : 'Timeout par défaut : 60 s'}
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                onClick={() => onKillTool(runId, tc.id)}
+                title="Tuer uniquement cette commande en cours (l'agent IA recevra la sortie partielle et continuera)"
+              >
+                <Square size={10} fill="currentColor" /> Kill commande
+              </button>
+            </div>
+          )}
+
           {tc.error && (
             <div style={{ color: 'var(--crit)', fontSize: 11.5 }}>{tc.error}</div>
           )}
@@ -536,6 +586,7 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
   onRetry,
   onContinueMaxSteps,
   onAbortRun,
+  onKillTool,
   onResolveApproval,
   onClearHistory,
   onOpenLogs,
@@ -866,6 +917,7 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
                           key={tc.id}
                           tc={tc}
                           runId={activeRunId}
+                          onKillTool={onKillTool}
                           onResolveApproval={onResolveApproval}
                         />
                       ))}

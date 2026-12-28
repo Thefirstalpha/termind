@@ -427,21 +427,39 @@ export class SshSessionDriver implements ServerSessionDriver {
         let stderr = '';
         let settled = false;
 
-        const timer = setTimeout(() => {
-          if (!settled) {
-            settled = true;
-            resolve({
-              stdout,
-              stderr: stderr + '\n[Termind] Timeout de la commande.',
-              exitCode: 124,
-              durationMs: Date.now() - start,
-            });
-          }
-        }, timeoutMs);
-
         let activeStream: ClientChannel | null = null;
+
+        const timer =
+          timeoutMs > 0 && Number.isFinite(timeoutMs)
+            ? setTimeout(() => {
+                try {
+                  activeStream?.close();
+                } catch {
+                  // ignore
+                }
+                if (!settled) {
+                  settled = true;
+                  resolve({
+                    stdout,
+                    stderr: stderr + `\n[Termind] Timeout de la commande (${Math.round(timeoutMs / 1000)}s).`,
+                    exitCode: 124,
+                    durationMs: Date.now() - start,
+                  });
+                }
+              }, timeoutMs)
+            : null;
+
+        const clearTimer = () => {
+          if (timer) clearTimeout(timer);
+        };
+
         const onAbort = () => {
-          clearTimeout(timer);
+          clearTimer();
+          try {
+            activeStream?.signal?.('KILL');
+          } catch {
+            // ignore
+          }
           try {
             activeStream?.close();
           } catch {
@@ -451,8 +469,8 @@ export class SshSessionDriver implements ServerSessionDriver {
             settled = true;
             resolve({
               stdout,
-              stderr: stderr + '\n[Termind] Commande interrompue par l’utilisateur.',
-              exitCode: 130,
+              stderr: stderr + '\n[Termind] Commande arrêtée (Kill) par l’utilisateur.',
+              exitCode: 137,
               durationMs: Date.now() - start,
             });
           }
@@ -471,7 +489,7 @@ export class SshSessionDriver implements ServerSessionDriver {
 
         this.client.exec(command, (err, stream) => {
           if (err) {
-            clearTimeout(timer);
+            clearTimer();
             cleanupAbort();
             if (!settled) {
               settled = true;
@@ -495,7 +513,7 @@ export class SshSessionDriver implements ServerSessionDriver {
             audit?.onOutput?.(txt, 'stderr');
           });
           stream.on('close', (code: number | null) => {
-            clearTimeout(timer);
+            clearTimer();
             cleanupAbort();
             if (!settled) {
               settled = true;

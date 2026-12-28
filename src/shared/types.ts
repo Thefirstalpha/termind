@@ -327,6 +327,7 @@ export interface AiToolCallRecord {
   startedAt?: number;
   durationMs?: number;
   exitCode?: number;
+  noTimeout?: boolean;
 }
 
 export interface AiMessage {
@@ -718,12 +719,13 @@ export interface TermindApi {
     currentCwd?: string
   ) => Promise<{ runId: string; conversationId: string; summary: AiConversationSummary }>;
   aiAbort: (runId: string) => Promise<void>;
+  aiKillTool: (runId: string, toolCallId: string) => Promise<void>;
   aiResolveApproval: (
     runId: string,
     toolCallId: string,
     approved: boolean,
     editedCommand?: string,
-    options?: { useSudo?: boolean; sudoPassword?: string }
+    options?: { useSudo?: boolean; sudoPassword?: string; noTimeout?: boolean }
   ) => Promise<void>;
 
   // Logs & Audit

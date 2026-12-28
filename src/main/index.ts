@@ -599,6 +599,9 @@ function registerIpcHandlers(): void {
       aiOrchestrator.continueMaxSteps(sessionId, conversationId, extraSteps, currentCwd)
   );
   ipcMain.handle('termind:ai:abort', (_e, runId: string) => aiOrchestrator.abortRun(runId));
+  ipcMain.handle('termind:ai:killTool', (_e, runId: string, toolCallId: string) =>
+    aiOrchestrator.killToolCall(runId, toolCallId)
+  );
   ipcMain.handle(
     'termind:ai:resolveApproval',
     (
@@ -607,7 +610,7 @@ function registerIpcHandlers(): void {
       toolCallId: string,
       approved: boolean,
       editedCommand?: string,
-      options?: { useSudo?: boolean; sudoPassword?: string }
+      options?: { useSudo?: boolean; sudoPassword?: string; noTimeout?: boolean }
     ) => aiOrchestrator.resolveApproval(runId, toolCallId, approved, editedCommand, options)
   );
 

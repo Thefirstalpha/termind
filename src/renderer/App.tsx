@@ -2015,6 +2015,7 @@ export const App: React.FC = () => {
             onRetry={() => void handleRetryAi()}
             onContinueMaxSteps={(extraSteps) => void handleContinueAi(extraSteps)}
             onAbortRun={(runId) => void window.termind.aiAbort(runId)}
+            onKillTool={(runId, toolCallId) => void window.termind.aiKillTool(runId, toolCallId)}
             onResolveApproval={(runId, toolCallId, approved, editedCommand, options) => {
               void window.termind.aiResolveApproval(runId, toolCallId, approved, editedCommand, options);
             }}

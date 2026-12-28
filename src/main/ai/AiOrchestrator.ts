@@ -60,6 +60,7 @@ interface PendingApproval {
     editedCommand?: string;
     useSudo?: boolean;
     sudoPassword?: string;
+    noTimeout?: boolean;
   }) => void;
 }
 
@@ -257,6 +258,7 @@ export class AiOrchestrator {
   private liveConversations = new Map<string, StoredAiConversation>();
   private pendingApprovals = new Map<string, PendingApproval>();
   private activeRuns = new Map<string, AbortController>();
+  private activeToolAborts = new Map<string, AbortController>();
 
   constructor(
     private store: TermindStore,
@@ -340,7 +342,7 @@ export class AiOrchestrator {
     toolCallId: string,
     approved: boolean,
     editedCommand?: string,
-    options?: { useSudo?: boolean; sudoPassword?: string }
+    options?: { useSudo?: boolean; sudoPassword?: string; noTimeout?: boolean }
   ): void {
     const key = `${runId}:${toolCallId}`;
     const pending = this.pendingApprovals.get(key);
@@ -351,7 +353,16 @@ export class AiOrchestrator {
         editedCommand,
         useSudo: options?.useSudo,
         sudoPassword: options?.sudoPassword,
+        noTimeout: options?.noTimeout,
       });
+    }
+  }
+
+  public killToolCall(runId: string, toolCallId: string): void {
+    const key = `${runId}:${toolCallId}`;
+    const ctrl = this.activeToolAborts.get(key);
+    if (ctrl && !ctrl.signal.aborted) {
+      ctrl.abort();
     }
   }
 
@@ -777,6 +788,8 @@ export class AiOrchestrator {
           emitSnapshot(true, 'message_update');
 
           let approvalSudoPassword: string | undefined;
+          let approvalNoTimeout = Boolean(call.args.no_timeout);
+          record.noTimeout = approvalNoTimeout;
 
           if (needsApproval) {
             const sInfo = this.sessionManager.getSessionInfo(sessionId);
@@ -810,6 +823,7 @@ export class AiOrchestrator {
               editedCommand?: string;
               useSudo?: boolean;
               sudoPassword?: string;
+              noTimeout?: boolean;
             }>((resolve) => {
               this.pendingApprovals.set(`${runId}:${call.id}`, { resolve });
             });
@@ -865,6 +879,10 @@ export class AiOrchestrator {
             if (decision.sudoPassword) {
               approvalSudoPassword = decision.sudoPassword;
             }
+            if (typeof decision.noTimeout === 'boolean') {
+              approvalNoTimeout = decision.noTimeout;
+              record.noTimeout = approvalNoTimeout;
+            }
             this.logger.log({
               level: 'security',
               category: 'ai',
@@ -915,14 +933,26 @@ export class AiOrchestrator {
           const toolStart = record.startedAt ?? Date.now();
           record.startedAt = toolStart;
 
+          // Per-tool AbortController so user can Kill a single hanging command without killing the AI session
+          const toolKey = `${runId}:${call.id}`;
+          const toolAbort = new AbortController();
+          this.activeToolAborts.set(toolKey, toolAbort);
+          const onRunAborted = () => toolAbort.abort();
+          if (controller.signal.aborted) {
+            toolAbort.abort();
+          } else {
+            controller.signal.addEventListener('abort', onRunAborted, { once: true });
+          }
+
           try {
             const toolRes = await this.executeTool(
               sessionId,
               call.name,
               call.args,
               onLiveChunk,
-              controller.signal,
-              approvalSudoPassword
+              toolAbort.signal,
+              approvalSudoPassword,
+              approvalNoTimeout
             );
             if (liveTimer) {
               clearTimeout(liveTimer);
@@ -992,6 +1022,9 @@ export class AiOrchestrator {
               content: JSON.stringify({ error: errMsg }),
             });
             emitSnapshot(true, 'tool_update', record);
+          } finally {
+            this.activeToolAborts.delete(toolKey);
+            controller.signal.removeEventListener('abort', onRunAborted);
           }
         }
       }
@@ -1088,7 +1121,8 @@ export class AiOrchestrator {
     args: Record<string, unknown>,
     onOutput?: (chunk: string) => void,
     signal?: AbortSignal,
-    providedSudoPassword?: string
+    providedSudoPassword?: string,
+    noTimeout = false
   ): Promise<{ output: string; exitCode?: number }> {
     const driver = this.sessionManager.getDriver(sessionId);
 
@@ -1110,7 +1144,7 @@ export class AiOrchestrator {
             stdinSecret = `${sudoPw}\n`;
           }
         }
-        const res = await driver.execCommand(cmd, 60000, {
+        const res = await driver.execCommand(cmd, noTimeout ? 0 : 60000, {
           source: 'ai',
           channel: 'ai_tool',
           label: `IA $ ${String(args.command ?? '').trim()}`,

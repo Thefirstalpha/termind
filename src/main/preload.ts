@@ -149,6 +149,7 @@ const api: TermindApi = {
   aiContinue: (sessionId, conversationId, extraSteps, currentCwd) =>
     ipcRenderer.invoke('termind:ai:continue', sessionId, conversationId, extraSteps, currentCwd),
   aiAbort: (runId) => ipcRenderer.invoke('termind:ai:abort', runId),
+  aiKillTool: (runId, toolCallId) => ipcRenderer.invoke('termind:ai:killTool', runId, toolCallId),
   aiResolveApproval: (runId, toolCallId, approved, editedCommand, options) =>
     ipcRenderer.invoke('termind:ai:resolveApproval', runId, toolCallId, approved, editedCommand, options),
 
