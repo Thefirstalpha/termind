@@ -43,6 +43,7 @@ interface ToolSchema {
 
 interface ModelTurnResult {
   text: string;
+  thoughtText?: string;
   toolCalls: Array<{
     id: string;
     name: string;
@@ -588,6 +589,36 @@ export class AiOrchestrator {
 
     const controller = new AbortController();
     this.activeRuns.set(runId, controller);
+    const maxSteps = maxStepsOverride ?? (config.maxSteps || 10);
+
+    const emitSnapshot = (persistDisk = false, type: AiRunEvent['type'] = 'message_update', toolCall?: AiToolCallRecord) => {
+      const msgCopy: AiMessage = {
+        ...assistantMsg,
+        toolCalls: assistantMsg.toolCalls ? assistantMsg.toolCalls.map((t) => ({ ...t })) : undefined,
+      };
+      this.emit({
+        sessionId,
+        conversationId,
+        conversationSummary: persistDisk ? this.persist(conv) : undefined,
+        runId,
+        type,
+        toolCall: toolCall ? { ...toolCall } : undefined,
+        message: msgCopy,
+      });
+    };
+
+    const setPhase = (
+      phase: AiMessage['phase'],
+      phaseDetail?: string,
+      currentStep?: number
+    ) => {
+      assistantMsg.phase = phase;
+      assistantMsg.phaseDetail = phaseDetail;
+      assistantMsg.phaseStartedAt = phase ? Date.now() : undefined;
+      if (currentStep !== undefined) assistantMsg.currentStep = currentStep;
+      assistantMsg.maxSteps = maxSteps;
+      emitSnapshot(false);
+    };
 
     const finalizeAborted = () => {
       const sInfo = this.sessionManager.getSessionInfo(sessionId);
@@ -603,18 +634,25 @@ export class AiOrchestrator {
         meta: { runId, conversationId },
       });
       assistantMsg.isStreaming = false;
+      assistantMsg.phase = undefined;
+      assistantMsg.phaseDetail = undefined;
+      assistantMsg.phaseStartedAt = undefined;
       assistantMsg.error = undefined;
       assistantMsg.content = assistantMsg.content
         ? `${assistantMsg.content}\n\n_Exécution interrompue par l’utilisateur._`
         : '_Exécution interrompue par l’utilisateur._';
       const summary = this.persist(conv);
+      const msgCopy: AiMessage = {
+        ...assistantMsg,
+        toolCalls: assistantMsg.toolCalls ? assistantMsg.toolCalls.map((t) => ({ ...t })) : undefined,
+      };
       this.emit({
         sessionId,
         conversationId,
         conversationSummary: summary,
         runId,
         type: 'message_update',
-        message: { ...assistantMsg },
+        message: msgCopy,
       });
       this.emit({
         sessionId,
@@ -622,23 +660,29 @@ export class AiOrchestrator {
         conversationSummary: summary,
         runId,
         type: 'run_complete',
-        message: { ...assistantMsg },
+        message: msgCopy,
       });
     };
 
     try {
       const systemPrompt = this.buildSystemPrompt(sessionId, currentCwd);
-      const maxSteps = maxStepsOverride ?? (config.maxSteps || 10);
 
       for (let step = 0; step < maxSteps; step++) {
         if (controller.signal.aborted) {
           finalizeAborted();
           return;
         }
+        setPhase('thinking', `${config.provider} · ${config.model}`, step + 1);
         const turn = await this.callProvider(config, systemPrompt, mHistory, controller.signal);
         if (controller.signal.aborted) {
           finalizeAborted();
           return;
+        }
+
+        if (turn.thoughtText) {
+          assistantMsg.thinkingSummary = assistantMsg.thinkingSummary
+            ? `${assistantMsg.thinkingSummary}\n\n---\n\n${turn.thoughtText}`
+            : turn.thoughtText;
         }
 
         if (turn.text) {
@@ -654,14 +698,21 @@ export class AiOrchestrator {
             rawGeminiParts: turn.rawGeminiParts,
           });
           assistantMsg.isStreaming = false;
+          assistantMsg.phase = undefined;
+          assistantMsg.phaseDetail = undefined;
+          assistantMsg.phaseStartedAt = undefined;
           const summary = this.persist(conv);
+          const msgCopy: AiMessage = {
+            ...assistantMsg,
+            toolCalls: assistantMsg.toolCalls ? assistantMsg.toolCalls.map((t) => ({ ...t })) : undefined,
+          };
           this.emit({
             sessionId,
             conversationId,
             conversationSummary: summary,
             runId,
             type: 'message_update',
-            message: { ...assistantMsg },
+            message: msgCopy,
           });
           this.emit({
             sessionId,
@@ -669,7 +720,7 @@ export class AiOrchestrator {
             conversationSummary: summary,
             runId,
             type: 'run_complete',
-            message: { ...assistantMsg },
+            message: msgCopy,
           });
           return;
         }
@@ -697,16 +748,13 @@ export class AiOrchestrator {
             riskReason: classification.reason,
             status: needsApproval ? 'pending_approval' : 'running',
             summary: summarizeToolCall(call.name, call.args),
+            startedAt: needsApproval ? undefined : Date.now(),
           };
           assistantMsg.toolCalls = [...(assistantMsg.toolCalls ?? []), record];
-          this.emit({
-            sessionId,
-            conversationId,
-            conversationSummary: this.persist(conv),
-            runId,
-            type: 'message_update',
-            message: { ...assistantMsg },
-          });
+          assistantMsg.phase = needsApproval ? 'awaiting_approval' : 'executing_tool';
+          assistantMsg.phaseDetail = record.summary;
+          assistantMsg.phaseStartedAt = Date.now();
+          emitSnapshot(true, 'message_update');
 
           if (needsApproval) {
             const sInfo = this.sessionManager.getSessionInfo(sessionId);
@@ -794,19 +842,58 @@ export class AiOrchestrator {
               meta: { runId, conversationId, toolCallId: call.id, args: call.args },
             });
             record.status = 'running';
-            this.emit({
-              sessionId,
-              conversationId,
-              conversationSummary: this.persist(conv),
-              runId,
-              type: 'tool_update',
-              toolCall: { ...record },
-              message: { ...assistantMsg },
-            });
+            record.startedAt = Date.now();
+            assistantMsg.phase = 'executing_tool';
+            assistantMsg.phaseDetail = record.summary;
+            assistantMsg.phaseStartedAt = record.startedAt;
+            emitSnapshot(true, 'tool_update', record);
           }
 
+          let liveBuf = '';
+          let lastEmitAt = 0;
+          let liveTimer: NodeJS.Timeout | null = null;
+          const flushLiveOutput = () => {
+            if (liveTimer) {
+              clearTimeout(liveTimer);
+              liveTimer = null;
+            }
+            record.output = liveBuf;
+            emitSnapshot(false, 'tool_update', record);
+          };
+          const onLiveChunk = (chunk: string) => {
+            liveBuf += chunk;
+            if (liveBuf.length > 48000) {
+              liveBuf = `...[début tronqué en aperçu live]\n${liveBuf.slice(-44000)}`;
+            }
+            const now = Date.now();
+            if (now - lastEmitAt >= 120) {
+              lastEmitAt = now;
+              flushLiveOutput();
+            } else if (!liveTimer) {
+              liveTimer = setTimeout(() => {
+                lastEmitAt = Date.now();
+                flushLiveOutput();
+              }, 120);
+            }
+          };
+
+          const toolStart = record.startedAt ?? Date.now();
+          record.startedAt = toolStart;
+
           try {
-            const output = await this.executeTool(sessionId, call.name, call.args);
+            const toolRes = await this.executeTool(
+              sessionId,
+              call.name,
+              call.args,
+              onLiveChunk,
+              controller.signal
+            );
+            if (liveTimer) {
+              clearTimeout(liveTimer);
+              liveTimer = null;
+            }
+            const output = toolRes.output;
+            const durationMs = Date.now() - toolStart;
             const sInfo = this.sessionManager.getSessionInfo(sessionId);
             this.logger.log({
               level: 'info',
@@ -816,11 +903,12 @@ export class AiOrchestrator {
               serverName: sInfo?.profileName,
               host: sInfo?.host,
               title: `Outil IA terminé : ${record.summary}`,
-              message: `Outil "${call.name}" exécuté avec succès (${output.length} caractères de sortie).`,
+              message: `Outil "${call.name}" exécuté en ${durationMs}ms (${output.length} caractères de sortie).`,
               command: {
                 command: String(call.args.command ?? record.summary),
                 stdout: output,
-                exitCode: 0,
+                exitCode: toolRes.exitCode ?? 0,
+                durationMs,
                 riskLevel: classification.level,
                 approved: true,
                 channel: 'ai_tool',
@@ -830,22 +918,20 @@ export class AiOrchestrator {
             const promptOutput = output.length > 24000 ? `${output.slice(0, 24000)}\n...[tronqué pour la fenêtre du modèle ; sortie complète dans Journaux & Audit]` : output;
             record.status = 'completed';
             record.output = output;
+            record.durationMs = durationMs;
+            record.exitCode = toolRes.exitCode;
             mHistory.push({
               role: 'tool',
               toolCallId: call.id,
               toolName: call.name,
               content: promptOutput,
             });
-            this.emit({
-              sessionId,
-              conversationId,
-              conversationSummary: this.persist(conv),
-              runId,
-              type: 'tool_update',
-              toolCall: { ...record },
-              message: { ...assistantMsg },
-            });
+            emitSnapshot(true, 'tool_update', record);
           } catch (toolErr) {
+            if (liveTimer) {
+              clearTimeout(liveTimer);
+              liveTimer = null;
+            }
             const errMsg = toolErr instanceof Error ? toolErr.message : String(toolErr);
             const sInfo = this.sessionManager.getSessionInfo(sessionId);
             this.logger.log({
@@ -862,38 +948,27 @@ export class AiOrchestrator {
             });
             record.status = 'error';
             record.error = errMsg;
+            record.durationMs = Date.now() - toolStart;
             mHistory.push({
               role: 'tool',
               toolCallId: call.id,
               toolName: call.name,
               content: JSON.stringify({ error: errMsg }),
             });
-            this.emit({
-              sessionId,
-              conversationId,
-              conversationSummary: this.persist(conv),
-              runId,
-              type: 'tool_update',
-              toolCall: { ...record },
-              message: { ...assistantMsg },
-            });
+            emitSnapshot(true, 'tool_update', record);
           }
         }
       }
 
       assistantMsg.isStreaming = false;
+      assistantMsg.phase = undefined;
+      assistantMsg.phaseDetail = undefined;
+      assistantMsg.phaseStartedAt = undefined;
       assistantMsg.maxStepsReached = true;
       if (!assistantMsg.content) {
         assistantMsg.content = 'Nombre maximum d’étapes atteint pour cette requête.';
       }
-      this.emit({
-        sessionId,
-        conversationId,
-        conversationSummary: this.persist(conv),
-        runId,
-        type: 'run_complete',
-        message: { ...assistantMsg },
-      });
+      emitSnapshot(true, 'run_complete');
     } catch (err) {
       if (controller.signal.aborted) {
         finalizeAborted();
@@ -924,6 +999,9 @@ export class AiOrchestrator {
         },
       });
       assistantMsg.isStreaming = false;
+      assistantMsg.phase = undefined;
+      assistantMsg.phaseDetail = undefined;
+      assistantMsg.phaseStartedAt = undefined;
       assistantMsg.error = errMsg;
       if (!assistantMsg.content) {
         assistantMsg.content = `Impossible de contacter le moteur IA (${config.provider}) : ${errMsg}`;
@@ -935,7 +1013,10 @@ export class AiOrchestrator {
         runId,
         type: 'run_error',
         error: errMsg,
-        message: { ...assistantMsg },
+        message: {
+          ...assistantMsg,
+          toolCalls: assistantMsg.toolCalls ? assistantMsg.toolCalls.map((t) => ({ ...t })) : undefined,
+        },
       });
     } finally {
       this.activeRuns.delete(runId);
@@ -945,103 +1026,126 @@ export class AiOrchestrator {
   private async executeTool(
     sessionId: string,
     name: string,
-    args: Record<string, unknown>
-  ): Promise<string> {
+    args: Record<string, unknown>,
+    onOutput?: (chunk: string) => void,
+    signal?: AbortSignal
+  ): Promise<{ output: string; exitCode?: number }> {
     const driver = this.sessionManager.getDriver(sessionId);
 
     switch (name) {
       case 'get_system_overview': {
         const snap = driver.lastSnapshot;
-        if (!snap) return 'Aucune métrique reçue pour le moment.';
-        return JSON.stringify(snap, null, 2);
+        if (!snap) return { output: 'Aucune métrique reçue pour le moment.' };
+        return { output: JSON.stringify(snap, null, 2) };
       }
       case 'run_read_command':
       case 'run_command': {
         const cmd = String(args.command ?? '').trim();
         if (!cmd) throw new Error('Commande vide.');
-        const res = await driver.execCommand(cmd, 25000, {
+        const res = await driver.execCommand(cmd, 60000, {
           source: 'ai',
           channel: 'ai_tool',
           label: `IA $ ${cmd}`,
+          onOutput: onOutput ? (chunk) => onOutput(chunk) : undefined,
+          signal,
         });
-        return [
-          `exitCode: ${res.exitCode} (${res.durationMs}ms)`,
-          res.stdout ? `STDOUT:\n${res.stdout}` : '',
-          res.stderr ? `STDERR:\n${res.stderr}` : '',
-        ]
-          .filter(Boolean)
-          .join('\n');
+        return {
+          exitCode: res.exitCode,
+          output: [
+            `exitCode: ${res.exitCode} (${res.durationMs}ms)`,
+            res.stdout ? `STDOUT:\n${res.stdout}` : '',
+            res.stderr ? `STDERR:\n${res.stderr}` : '',
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        };
       }
       case 'list_directory': {
         const res = await driver.sftpList(String(args.path || '/'));
-        return JSON.stringify(
-          {
-            path: res.path,
-            entries: res.entries.slice(0, 120).map((e) => ({
-              name: e.name,
-              type: e.isDirectory ? 'dir' : 'file',
-              size: e.size,
-              permissions: e.permissions,
-              owner: e.owner,
-            })),
-          },
-          null,
-          2
-        );
+        return {
+          output: JSON.stringify(
+            {
+              path: res.path,
+              entries: res.entries.slice(0, 120).map((e) => ({
+                name: e.name,
+                type: e.isDirectory ? 'dir' : 'file',
+                size: e.size,
+                permissions: e.permissions,
+                owner: e.owner,
+              })),
+            },
+            null,
+            2
+          ),
+        };
       }
       case 'read_file': {
         const res = await driver.sftpReadFile(String(args.path || ''));
-        return res.content;
+        return { output: res.content };
       }
       case 'write_file': {
         const filePath = String(args.path || '');
         const content = String(args.content ?? '');
         await driver.sftpWriteFile(filePath, content);
-        return `Fichier ${filePath} enregistré avec succès (${Buffer.byteLength(content, 'utf-8')} octets).`;
+        return {
+          output: `Fichier ${filePath} enregistré avec succès (${Buffer.byteLength(content, 'utf-8')} octets).`,
+        };
       }
       case 'list_processes': {
         const procs = await driver.listProcesses();
-        return JSON.stringify(procs.slice(0, 30), null, 2);
+        return { output: JSON.stringify(procs.slice(0, 30), null, 2) };
       }
       case 'kill_process': {
         const pid = Number(args.pid);
-        const signal = args.signal === 'SIGKILL' ? 'SIGKILL' : 'SIGTERM';
-        const res = await driver.killProcess(pid, signal);
-        return res.exitCode === 0
-          ? res.stdout || `Signal ${signal} envoyé au PID ${pid}.`
-          : `Erreur (${res.exitCode}): ${res.stderr}`;
+        const signalName = args.signal === 'SIGKILL' ? 'SIGKILL' : 'SIGTERM';
+        const res = await driver.killProcess(pid, signalName);
+        return {
+          exitCode: res.exitCode,
+          output:
+            res.exitCode === 0
+              ? res.stdout || `Signal ${signalName} envoyé au PID ${pid}.`
+              : `Erreur (${res.exitCode}): ${res.stderr}`,
+        };
       }
       case 'list_services': {
         const services = await driver.listServices();
-        return JSON.stringify(services.slice(0, 60), null, 2);
+        return { output: JSON.stringify(services.slice(0, 60), null, 2) };
       }
       case 'get_service_logs': {
-        return driver.getServiceLogs(String(args.service || ''), Number(args.lines) || 80);
+        return { output: await driver.getServiceLogs(String(args.service || ''), Number(args.lines) || 80) };
       }
       case 'manage_service': {
         const action = args.action as 'start' | 'stop' | 'restart' | 'reload';
         const res = await driver.serviceAction(String(args.service || ''), action);
-        return res.exitCode === 0
-          ? res.stdout || `Service ${args.service} : ${action} réussi.`
-          : `Erreur (${res.exitCode}): ${res.stderr}`;
+        return {
+          exitCode: res.exitCode,
+          output:
+            res.exitCode === 0
+              ? res.stdout || `Service ${args.service} : ${action} réussi.`
+              : `Erreur (${res.exitCode}): ${res.stderr}`,
+        };
       }
       case 'list_docker_containers': {
         const status = await driver.getDockerStatus();
-        return JSON.stringify(status, null, 2);
+        return { output: JSON.stringify(status, null, 2) };
       }
       case 'get_docker_logs': {
-        return driver.getDockerLogs(String(args.container || ''), Number(args.lines) || 80);
+        return { output: await driver.getDockerLogs(String(args.container || ''), Number(args.lines) || 80) };
       }
       case 'manage_docker': {
         const action = args.action as 'start' | 'stop' | 'restart' | 'pause' | 'unpause';
         const res = await driver.dockerAction(String(args.container || ''), action);
-        return res.exitCode === 0
-          ? res.stdout || `Docker ${action} ${args.container} réussi.`
-          : `Erreur (${res.exitCode}): ${res.stderr}`;
+        return {
+          exitCode: res.exitCode,
+          output:
+            res.exitCode === 0
+              ? res.stdout || `Docker ${action} ${args.container} réussi.`
+              : `Erreur (${res.exitCode}): ${res.stderr}`,
+        };
       }
       case 'get_security_audit': {
         const audit = await driver.getSecurityAudit();
-        return JSON.stringify(audit, null, 2);
+        return { output: JSON.stringify(audit, null, 2) };
       }
       default:
         throw new Error(`Outil inconnu : ${name}`);
@@ -1331,10 +1435,11 @@ export class AiOrchestrator {
     };
     const parts = data.candidates?.[0]?.content?.parts ?? [];
     const textParts: string[] = [];
+    const thoughtParts: string[] = [];
     const toolCalls: ModelTurnResult['toolCalls'] = [];
     for (const p of parts) {
-      // Do not echo hidden thought blocks into visible chat content, while preserving them in rawGeminiParts
-      if (p.text && !p.thought) textParts.push(p.text);
+      if (p.text && p.thought) thoughtParts.push(p.text);
+      else if (p.text) textParts.push(p.text);
       if (p.functionCall) {
         toolCalls.push({
           id: crypto.randomUUID(),
@@ -1345,6 +1450,7 @@ export class AiOrchestrator {
     }
     return {
       text: textParts.join('\n'),
+      thoughtText: thoughtParts.length > 0 ? thoughtParts.join('\n') : undefined,
       toolCalls,
       rawGeminiParts: parts.length > 0 ? parts : undefined,
     };

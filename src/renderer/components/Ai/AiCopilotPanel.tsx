@@ -2,10 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bot,
+  Brain,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Clock,
   Edit3,
   History,
   Loader2,
@@ -17,6 +19,7 @@ import {
   ShieldAlert,
   Sparkles,
   Square,
+  Terminal as TerminalIcon,
   Trash2,
   X,
   XCircle,
@@ -71,6 +74,106 @@ const QUICK_PROMPTS = [
   'Vérifie les conteneurs Docker et leurs performances.',
 ];
 
+function formatElapsed(ms: number): string {
+  if (ms < 1000) return `${Math.max(0, Math.round(ms))} ms`;
+  const sec = ms / 1000;
+  if (sec < 60) return `${sec.toFixed(1)} s`;
+  const min = Math.floor(sec / 60);
+  const rem = Math.floor(sec % 60);
+  return `${min}m ${rem}s`;
+}
+
+function useElapsedMs(startedAt?: number, active = false): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active || !startedAt) return;
+    setNow(Date.now());
+    const id = window.setInterval(() => setNow(Date.now()), 200);
+    return () => window.clearInterval(id);
+  }, [active, startedAt]);
+  if (!startedAt) return 0;
+  return Math.max(0, now - startedAt);
+}
+
+const AiPhaseBanner: React.FC<{ msg: AiMessage }> = ({ msg }) => {
+  const elapsed = useElapsedMs(msg.phaseStartedAt, Boolean(msg.isStreaming));
+  const phase = msg.phase ?? 'thinking';
+
+  if (phase === 'executing_tool') {
+    return (
+      <div className="ai-phase-banner tool">
+        <div className="ai-phase-icon">
+          <TerminalIcon size={13} />
+        </div>
+        <div style={{ minInlineSize: 0, flex: 1 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span className="ai-phase-title">Exécution sur le serveur</span>
+            {msg.currentStep && msg.maxSteps && (
+              <span className="badge badge-info num" style={{ fontSize: 10, padding: '0 5px' }}>
+                Étape {msg.currentStep}/{msg.maxSteps}
+              </span>
+            )}
+            <span className="ai-live-dot" />
+          </div>
+          {msg.phaseDetail && (
+            <div className="mono trunc" style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
+              {msg.phaseDetail}
+            </div>
+          )}
+        </div>
+        <span className="mono num ai-phase-timer">
+          <Clock size={10} /> {formatElapsed(elapsed)}
+        </span>
+      </div>
+    );
+  }
+
+  if (phase === 'awaiting_approval') {
+    return (
+      <div className="ai-phase-banner approval">
+        <div className="ai-phase-icon">
+          <ShieldAlert size={13} />
+        </div>
+        <div style={{ minInlineSize: 0, flex: 1 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span className="ai-phase-title">En attente de votre validation</span>
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
+            Approuvez, modifiez ou refusez l’action proposée ci-dessus pour poursuivre.
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="ai-phase-banner thinking">
+      <div className="ai-phase-icon">
+        <Brain size={13} />
+      </div>
+      <div style={{ minInlineSize: 0, flex: 1 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <span className="ai-phase-title">Réflexion du modèle IA</span>
+          {msg.currentStep && msg.maxSteps && (
+            <span className="badge badge-ai num" style={{ fontSize: 10, padding: '0 5px' }}>
+              Étape {msg.currentStep}/{msg.maxSteps}
+            </span>
+          )}
+          <Loader2 size={11} className="spin" color="var(--ai-accent)" />
+        </div>
+        {msg.phaseDetail && (
+          <div className="mono trunc" style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
+            {msg.phaseDetail}
+          </div>
+        )}
+      </div>
+      <span className="mono num ai-phase-timer">
+        <Clock size={10} /> {formatElapsed(elapsed)}
+      </span>
+    </div>
+  );
+};
+
 const ToolCallCard: React.FC<{
   tc: AiToolCallRecord;
   runId: string | null;
@@ -81,20 +184,37 @@ const ToolCallCard: React.FC<{
     editedCommand?: string
   ) => void;
 }> = ({ tc, runId, onResolveApproval }) => {
-  const [expanded, setExpanded] = useState(tc.status === 'pending_approval');
+  const isRunning = tc.status === 'running';
+  const [expanded, setExpanded] = useState(
+    tc.status === 'pending_approval' || tc.status === 'running'
+  );
   const [editedCmd, setEditedCmd] = useState(String(tc.args.command ?? ''));
+  const outputRef = useRef<HTMLPreElement>(null);
+  const liveElapsed = useElapsedMs(tc.startedAt, isRunning);
 
   useEffect(() => {
-    if (tc.status === 'pending_approval') setExpanded(true);
+    if (tc.status === 'pending_approval' || tc.status === 'running') {
+      setExpanded(true);
+    }
   }, [tc.status]);
+
+  // Auto-scroll live command output to the bottom as chunks stream in
+  useEffect(() => {
+    if (isRunning && outputRef.current) {
+      outputRef.current.scrollTop = outputRef.current.scrollHeight;
+    }
+  }, [isRunning, tc.output]);
 
   const isPending = tc.status === 'pending_approval';
   const isCritical = tc.riskLevel === 'critical';
   const isShellTool = tc.name === 'run_command' || tc.name === 'run_read_command';
+  const displayDuration = isRunning ? liveElapsed : tc.durationMs;
 
   return (
     <div
-      className={`tool-card ${isPending ? (isCritical ? 'critical' : 'pending') : ''}`}
+      className={`tool-card ${
+        isPending ? (isCritical ? 'critical' : 'pending') : isRunning ? 'running' : ''
+      }`}
     >
       <button
         type="button"
@@ -105,7 +225,12 @@ const ToolCallCard: React.FC<{
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, minInlineSize: 0, flex: 1 }}>
           {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
           {tc.status === 'running' && <Loader2 size={13} className="spin" color="var(--accent)" />}
-          {tc.status === 'completed' && <CheckCircle2 size={13} color="var(--ok)" />}
+          {tc.status === 'completed' && (
+            <CheckCircle2
+              size={13}
+              color={tc.exitCode && tc.exitCode !== 0 ? 'var(--warn)' : 'var(--ok)'}
+            />
+          )}
           {tc.status === 'rejected' && <XCircle size={13} color="var(--text-muted)" />}
           {tc.status === 'error' && <AlertTriangle size={13} color="var(--crit)" />}
           {tc.status === 'pending_approval' && (
@@ -116,21 +241,41 @@ const ToolCallCard: React.FC<{
           </span>
         </div>
 
-        <span
-          className={`badge ${
-            tc.riskLevel === 'critical'
-              ? 'badge-crit'
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+          {isRunning && (
+            <span className="badge badge-info" style={{ fontSize: 9.5, padding: '0 5px', gap: 4 }}>
+              <span className="ai-live-dot" /> LIVE
+            </span>
+          )}
+          {typeof displayDuration === 'number' && displayDuration > 0 && (
+            <span className="mono num" style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+              {formatElapsed(displayDuration)}
+            </span>
+          )}
+          {!isRunning && typeof tc.exitCode === 'number' && (
+            <span
+              className={`badge mono ${tc.exitCode === 0 ? 'badge-ok' : 'badge-crit'}`}
+              style={{ fontSize: 9.5, padding: '0 5px' }}
+            >
+              exit {tc.exitCode}
+            </span>
+          )}
+          <span
+            className={`badge ${
+              tc.riskLevel === 'critical'
+                ? 'badge-crit'
+                : tc.riskLevel === 'moderate'
+                  ? 'badge-warn'
+                  : 'badge-ok'
+            }`}
+          >
+            {tc.riskLevel === 'critical'
+              ? 'Critique'
               : tc.riskLevel === 'moderate'
-                ? 'badge-warn'
-                : 'badge-ok'
-          }`}
-        >
-          {tc.riskLevel === 'critical'
-            ? 'Critique'
-            : tc.riskLevel === 'moderate'
-              ? 'Action'
-              : 'Lecture'}
-        </span>
+                ? 'Action'
+                : 'Lecture'}
+          </span>
+        </div>
       </button>
 
       {expanded && (
@@ -228,15 +373,35 @@ const ToolCallCard: React.FC<{
             </>
           )}
 
+          {isRunning && !tc.output && (
+            <div
+              className="mono"
+              style={{
+                padding: '7px 9px',
+                background: '#070b11',
+                borderRadius: 6,
+                fontSize: 11,
+                color: 'var(--text-muted)',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 7,
+              }}
+            >
+              <Loader2 size={11} className="spin" color="var(--accent)" />
+              <span>En attente du retour de la commande sur le serveur...</span>
+            </div>
+          )}
+
           {tc.output && (
             <pre
+              ref={outputRef}
               className="mono"
               style={{
                 margin: 0,
                 padding: 7,
                 background: '#070b11',
                 borderRadius: 6,
-                maxHeight: 190,
+                maxHeight: 220,
                 overflow: 'auto',
                 fontSize: 11,
                 color: '#cbd5e1',
@@ -613,17 +778,25 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
                     </div>
                   )}
 
-                  {(msg.content || msg.isStreaming || msg.error || msg.maxStepsReached) && (
+                  {msg.thinkingSummary && (
+                    <details className="ai-thinking-details">
+                      <summary>
+                        <Brain size={11} color="var(--ai-accent)" />
+                        <span>Raisonnement du modèle</span>
+                      </summary>
+                      <div className="ai-thinking-body">{msg.thinkingSummary}</div>
+                    </details>
+                  )}
+
+                  {msg.isStreaming && <AiPhaseBanner msg={msg} />}
+
+                  {(msg.content || msg.error || msg.maxStepsReached) && (
                     <div className="ai-bubble assistant">
                       {msg.content ? (
                         <AiMarkdown
                           content={msg.content}
                           onInsertInTerminal={onInsertInTerminal}
                         />
-                      ) : msg.isStreaming ? (
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--text-secondary)' }}>
-                          <Loader2 size={13} className="spin" /> Analyse du serveur en cours...
-                        </span>
                       ) : null}
 
                       {msg.maxStepsReached && !msg.error && (
@@ -729,8 +902,33 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
         />
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
           <span style={{ fontSize: 11, color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-            {isRunning && <Loader2 size={11} className="spin" color="var(--ai-accent)" />}
-            {isRunning ? 'Exécution de l’agent IA...' : 'Ctrl+Shift+A pour masquer'}
+            {(() => {
+              if (!isRunning) return 'Ctrl+Shift+A pour masquer';
+              const last = messages[messages.length - 1];
+              const p = last?.phase;
+              if (p === 'executing_tool') {
+                return (
+                  <>
+                    <TerminalIcon size={11} color="var(--accent)" />
+                    <span style={{ color: 'var(--accent)' }}>Commande en cours sur le serveur...</span>
+                  </>
+                );
+              }
+              if (p === 'awaiting_approval') {
+                return (
+                  <>
+                    <ShieldAlert size={11} color="var(--warn)" />
+                    <span style={{ color: 'var(--warn)' }}>En attente de validation...</span>
+                  </>
+                );
+              }
+              return (
+                <>
+                  <Loader2 size={11} className="spin" color="var(--ai-accent)" />
+                  <span style={{ color: '#c7d2fe' }}>Réflexion IA...</span>
+                </>
+              );
+            })()}
           </span>
           {isRunning && activeRunId ? (
             <button

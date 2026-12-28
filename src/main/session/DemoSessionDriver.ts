@@ -658,6 +658,8 @@ systemctl is-active nginx postgresql docker
     audit?: ExecAuditOptions
   ): Promise<CommandExecResult> {
     const res = await this.execCommandInCwd(command, '/home/sysadmin');
+    if (res.stdout) audit?.onOutput?.(res.stdout, 'stdout');
+    if (res.stderr) audit?.onOutput?.(res.stderr, 'stderr');
     if (!audit?.silent) {
       this.logger.log({
         level: res.exitCode === 0 ? 'info' : 'warn',

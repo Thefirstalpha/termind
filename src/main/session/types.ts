@@ -18,6 +18,8 @@ export interface ExecAuditOptions {
   channel?: LogCommandTrace['channel'];
   silent?: boolean;
   label?: string;
+  onOutput?: (chunk: string, stream: 'stdout' | 'stderr') => void;
+  signal?: AbortSignal;
 }
 
 export interface DriverCallbacks {

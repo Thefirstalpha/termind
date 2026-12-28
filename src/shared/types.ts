@@ -312,6 +312,8 @@ export interface AiConfigSavePayload {
   maxSteps: number;
 }
 
+export type AiRunPhase = 'thinking' | 'awaiting_approval' | 'executing_tool';
+
 export interface AiToolCallRecord {
   id: string;
   name: string;
@@ -322,6 +324,9 @@ export interface AiToolCallRecord {
   output?: string;
   error?: string;
   summary: string;
+  startedAt?: number;
+  durationMs?: number;
+  exitCode?: number;
 }
 
 export interface AiMessage {
@@ -333,6 +338,12 @@ export interface AiMessage {
   isStreaming?: boolean;
   error?: string;
   maxStepsReached?: boolean;
+  phase?: AiRunPhase;
+  phaseDetail?: string;
+  phaseStartedAt?: number;
+  currentStep?: number;
+  maxSteps?: number;
+  thinkingSummary?: string;
 }
 
 export interface AiModelHistoryItem {

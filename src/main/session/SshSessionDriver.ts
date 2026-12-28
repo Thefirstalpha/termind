@@ -439,23 +439,60 @@ export class SshSessionDriver implements ServerSessionDriver {
           }
         }, timeoutMs);
 
+        let activeStream: ClientChannel | null = null;
+        const onAbort = () => {
+          clearTimeout(timer);
+          try {
+            activeStream?.close();
+          } catch {
+            // ignore
+          }
+          if (!settled) {
+            settled = true;
+            resolve({
+              stdout,
+              stderr: stderr + '\n[Termind] Commande interrompue par l’utilisateur.',
+              exitCode: 130,
+              durationMs: Date.now() - start,
+            });
+          }
+        };
+        if (audit?.signal) {
+          if (audit.signal.aborted) {
+            onAbort();
+            return;
+          }
+          audit.signal.addEventListener('abort', onAbort, { once: true });
+        }
+
+        const cleanupAbort = () => {
+          audit?.signal?.removeEventListener('abort', onAbort);
+        };
+
         this.client.exec(command, (err, stream) => {
           if (err) {
             clearTimeout(timer);
+            cleanupAbort();
             if (!settled) {
               settled = true;
               reject(err);
             }
             return;
           }
+          activeStream = stream;
           stream.on('data', (chunk: Buffer) => {
-            stdout += chunk.toString('utf-8');
+            const txt = chunk.toString('utf-8');
+            stdout += txt;
+            audit?.onOutput?.(txt, 'stdout');
           });
           stream.stderr.on('data', (chunk: Buffer) => {
-            stderr += chunk.toString('utf-8');
+            const txt = chunk.toString('utf-8');
+            stderr += txt;
+            audit?.onOutput?.(txt, 'stderr');
           });
           stream.on('close', (code: number | null) => {
             clearTimeout(timer);
+            cleanupAbort();
             if (!settled) {
               settled = true;
               resolve({
