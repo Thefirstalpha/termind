@@ -1181,6 +1181,41 @@ systemctl is-active nginx postgresql docker
           { name: 'tzdata', version: '2026a-0ubuntu0.24.04', isSecurity: false },
         ],
       },
+      usersAudit: {
+        uidZeroAccounts: ['root'],
+        sudoUsers: ['sysadmin'],
+        dockerUsers: ['sysadmin', 'ci-deploy'],
+        interactiveUsers: ['root', 'sysadmin', 'ci-deploy'],
+        emptyPasswordAccounts: [],
+        authorizedKeysCount: 2,
+      },
+      hardening: {
+        macEngine: 'apparmor' as const,
+        macStatus: 'enabled',
+        autoUpdatesEnabled: true,
+        rebootRequired: false,
+        sysctl: [
+          { key: 'net.ipv4.tcp_syncookies', label: 'Protection SYN Flood (tcp_syncookies)', value: '1', expected: '1', status: 'ok' as const },
+          { key: 'kernel.randomize_va_space', label: 'ASLR Mémoire (randomize_va_space)', value: '2', expected: '2', status: 'ok' as const },
+          { key: 'net.ipv4.conf.all.accept_redirects', label: 'Refus redirections ICMP', value: '0', expected: '0', status: 'ok' as const },
+          { key: 'net.ipv4.conf.all.rp_filter', label: 'Anti-spoofing IP (rp_filter)', value: '1', expected: '1', status: 'ok' as const },
+          { key: 'kernel.kptr_restrict', label: 'Masquage pointeurs noyau (kptr_restrict)', value: '0', expected: '1 ou 2', status: 'warn' as const },
+          { key: 'fs.protected_hardlinks', label: 'Protection hardlinks', value: '1', expected: '1', status: 'ok' as const },
+          { key: 'fs.protected_symlinks', label: 'Protection symlinks', value: '1', expected: '1', status: 'ok' as const },
+          { key: 'net.ipv4.ip_forward', label: 'Routage IP (ip_forward)', value: '1', expected: '0 (1 si Docker/VPN)', status: 'info' as const },
+        ],
+      },
+      tlsCerts: [
+        { domain: 'api.acme.internal', path: '/etc/letsencrypt/live/api.acme.internal/fullchain.pem', expiresAt: '2027-01-11', daysRemaining: 14, status: 'warn' as const },
+        { domain: 'status.acme.internal', path: '/etc/letsencrypt/live/status.acme.internal/fullchain.pem', expiresAt: '2027-03-04', daysRemaining: 66, status: 'ok' as const },
+      ],
+      filePermissions: [
+        { path: '/etc/shadow', mode: '640', owner: 'root:shadow', expected: '640 / 600 / 000', status: 'ok' as const, detail: 'Permissions conformes.' },
+        { path: '/etc/passwd', mode: '644', owner: 'root:root', expected: '644', status: 'ok' as const, detail: 'Permissions conformes.' },
+        { path: '/etc/ssh/sshd_config', mode: '600', owner: 'root:root', expected: '600 / 644', status: 'ok' as const, detail: 'Permissions conformes.' },
+        { path: '/etc/sudoers', mode: '440', owner: 'root:root', expected: '440 / 400', status: 'ok' as const, detail: 'Permissions conformes.' },
+        { path: '/home/sysadmin/.ssh', mode: '700', owner: 'sysadmin:sysadmin', expected: '700', status: 'ok' as const, detail: 'Permissions conformes.' },
+      ],
     };
     const audit: SecurityAuditSnapshot = {
       ...partial,

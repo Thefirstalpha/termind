@@ -2,7 +2,11 @@ import React, { useCallback, useEffect, useId, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Copy,
+  Cpu,
+  FileLock2,
   Flame,
+  Globe,
   KeyRound,
   Loader2,
   Lock,
@@ -13,6 +17,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Users,
   UserX,
 } from 'lucide-react';
 import type { SecurityAuditSnapshot } from '../../../shared/types';
@@ -34,6 +39,44 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
   const [audit, setAudit] = useState<SecurityAuditSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [showRawFw, setShowRawFw] = useState(false);
+  const [findingFilter, setFindingFilter] = useState<'all' | 'crit' | 'warn' | 'other'>('all');
+
+  const handleCopyMarkdownReport = useCallback(async () => {
+    if (!audit) return;
+    const exposed = audit.ports.filter((p) => p.exposed);
+    const lines = [
+      `# Rapport d'audit sécurité — ${serverName}`,
+      ``,
+      `- **Date** : ${new Date(audit.timestamp).toLocaleString('fr-FR')}`,
+      `- **Score** : **${audit.score}/100 (${audit.grade})**`,
+      `- **Pare-feu** : ${audit.firewall.engine.toUpperCase()} (${audit.firewall.active ? 'Actif' : 'Inactif'})`,
+      `- **Fail2ban** : ${audit.fail2ban.active ? `Actif (${audit.fail2ban.totalCurrentlyBanned} IP bannies)` : 'Inactif'}`,
+      `- **Ports exposés** : ${exposed.length} (${exposed.map((p) => `${p.protocol}/${p.port} ${p.process}`).join(', ') || 'aucun'})`,
+      `- **Échecs SSH (48h)** : ${audit.failedLoginsCount}`,
+      `- **Mises à jour sécurité** : ${audit.updates.securityCount} / ${audit.updates.totalUpgradable} (${audit.updates.manager})`,
+      ``,
+      `## Points de vigilance (${audit.findings.length})`,
+      ...audit.findings.map((f) => `- **[${f.severity.toUpperCase()}]** ${f.title} — ${f.detail}`),
+    ];
+    if (audit.usersAudit) {
+      lines.push(
+        ``,
+        `## Comptes & Privilèges`,
+        `- UID 0 : ${audit.usersAudit.uidZeroAccounts.join(', ') || 'root'}`,
+        `- Groupe sudo/wheel : ${audit.usersAudit.sudoUsers.join(', ') || 'aucun'}`,
+        `- Groupe docker : ${audit.usersAudit.dockerUsers.join(', ') || 'aucun'}`
+      );
+    }
+    if (audit.tlsCerts && audit.tlsCerts.length > 0) {
+      lines.push(
+        ``,
+        `## Certificats TLS`,
+        ...audit.tlsCerts.map((c) => `- \`${c.domain}\` : expire le ${c.expiresAt} (${c.daysRemaining}j restants)`)
+      );
+    }
+    await window.termind.clipboardWriteText(lines.join('\n'));
+    onNotify('Rapport d’audit Markdown copié dans le presse-papiers.', 'ok');
+  }, [audit, serverName, onNotify]);
 
   const runAudit = useCallback(async () => {
     setLoading(true);
@@ -135,6 +178,14 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
           >
             <Sparkles size={14} /> Analyser avec le Copilote IA
           </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => void handleCopyMarkdownReport()}
+            title="Copier le rapport complet d'audit au format Markdown"
+          >
+            <Copy size={13} /> Rapport MD
+          </button>
           <button type="button" className="btn" disabled={loading} onClick={() => void runAudit()}>
             <RefreshCw size={13} className={loading ? 'spin' : ''} /> Relancer l’audit
           </button>
@@ -142,16 +193,48 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
       </div>
 
       {/* Findings & Recommendations */}
-      {audit.findings.length > 0 && (
+      {audit.findings.length > 0 && (() => {
+        const critCount = audit.findings.filter((f) => f.severity === 'crit').length;
+        const warnCount = audit.findings.filter((f) => f.severity === 'warn').length;
+        const visibleFindings = audit.findings.filter((f) => {
+          if (findingFilter === 'all') return true;
+          if (findingFilter === 'crit') return f.severity === 'crit';
+          if (findingFilter === 'warn') return f.severity === 'warn';
+          return f.severity === 'info' || f.severity === 'ok';
+        });
+        return (
         <div className="card" style={{ marginBottom: 14 }}>
-          <div className="card-header">
+          <div className="card-header" style={{ flexWrap: 'wrap', gap: 8 }}>
             <div className="card-title">
               <AlertTriangle size={15} color="var(--warn)" />
-              Points de vigilance & Recommandations ({audit.findings.length})
+              Points de vigilance & Recommandations ({visibleFindings.length}/{audit.findings.length})
+            </div>
+            <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+              {(
+                [
+                  ['all', `Tous (${audit.findings.length})`],
+                  ['crit', `Critiques (${critCount})`],
+                  ['warn', `Attention (${warnCount})`],
+                  ['other', 'Info / OK'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={`btn btn-sm ${findingFilter === key ? 'btn-primary' : ''}`}
+                  onClick={() => setFindingFilter(key)}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {audit.findings.map((f) => (
+            {visibleFindings.length === 0 ? (
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: '6px 2px' }}>
+                Aucun point dans cette catégorie.
+              </div>
+            ) : visibleFindings.map((f) => (
               <div
                 key={f.id}
                 style={{
@@ -214,7 +297,8 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
             ))}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Detailed 2-column Security Cards */}
       <div className="dashboard-grid">
@@ -529,6 +613,248 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
             )}
           </div>
         </article>
+
+        {/* Privileged Accounts & Access */}
+        {audit.usersAudit && (
+          <article className="card">
+            <div className="card-header">
+              <div className="card-title">
+                <Users size={15} color="var(--accent)" />
+                Comptes privilégiés & Accès
+              </div>
+              <span
+                className={`badge ${
+                  audit.usersAudit.uidZeroAccounts.some((u) => u !== 'root') ||
+                  audit.usersAudit.emptyPasswordAccounts.length > 0
+                    ? 'badge-crit'
+                    : 'badge-ok'
+                }`}
+              >
+                {audit.usersAudit.uidZeroAccounts.length} UID 0
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 7, fontSize: 11.5 }}>
+              <div className="sec-kv-row">
+                <span style={{ color: 'var(--text-secondary)' }}>Comptes UID 0</span>
+                <span className="mono" style={{ fontWeight: 600 }}>
+                  {audit.usersAudit.uidZeroAccounts.join(', ') || 'root'}
+                </span>
+              </div>
+              <div className="sec-kv-row">
+                <span style={{ color: 'var(--text-secondary)' }}>Groupe sudo / wheel</span>
+                <span className="mono" style={{ color: 'var(--warn)' }}>
+                  {audit.usersAudit.sudoUsers.join(', ') || 'aucun'}
+                </span>
+              </div>
+              <div className="sec-kv-row">
+                <span style={{ color: 'var(--text-secondary)' }}>Groupe docker (équivalent root)</span>
+                <span className="mono" style={{ color: 'var(--accent)' }}>
+                  {audit.usersAudit.dockerUsers.join(', ') || 'aucun'}
+                </span>
+              </div>
+              <div className="sec-kv-row">
+                <span style={{ color: 'var(--text-secondary)' }}>Shells interactifs</span>
+                <span className="mono">
+                  {audit.usersAudit.interactiveUsers.slice(0, 8).join(', ') || '—'}
+                </span>
+              </div>
+              <div className="sec-kv-row">
+                <span style={{ color: 'var(--text-secondary)' }}>Clés SSH autorisées (~/.ssh)</span>
+                <span className="badge badge-info num">{audit.usersAudit.authorizedKeysCount} clé(s)</span>
+              </div>
+              {audit.usersAudit.emptyPasswordAccounts.length > 0 && (
+                <div style={{ color: 'var(--crit)', fontWeight: 600 }}>
+                  Comptes sans mot de passe : {audit.usersAudit.emptyPasswordAccounts.join(', ')}
+                </div>
+              )}
+            </div>
+          </article>
+        )}
+
+        {/* Kernel Hardening (sysctl) & MAC */}
+        {audit.hardening && (
+          <article className="card">
+            <div className="card-header">
+              <div className="card-title">
+                <Cpu size={15} color="#a78bfa" />
+                Durcissement noyau (sysctl) & MAC
+              </div>
+              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                <span className={`badge ${audit.hardening.macEngine !== 'none' ? 'badge-ok' : 'badge-muted'}`}>
+                  {audit.hardening.macEngine === 'none'
+                    ? 'MAC : Aucun'
+                    : `${audit.hardening.macEngine.toUpperCase()} : ${audit.hardening.macStatus}`}
+                </span>
+                <span className={`badge ${audit.hardening.autoUpdatesEnabled ? 'badge-ok' : 'badge-warn'}`}>
+                  {audit.hardening.autoUpdatesEnabled ? 'MAJ auto ON' : 'MAJ auto OFF'}
+                </span>
+                {audit.hardening.rebootRequired && (
+                  <span className="badge badge-warn">Reboot requis</span>
+                )}
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5, maxHeight: 230, overflowY: 'auto' }}>
+              {audit.hardening.sysctl.map((item) => (
+                <div
+                  key={item.key}
+                  style={{
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 7,
+                    padding: '6px 9px',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                    fontSize: 11.5,
+                  }}
+                >
+                  <div style={{ minInlineSize: 0 }}>
+                    <div style={{ fontWeight: 500 }}>{item.label}</div>
+                    <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                      {item.key} (attendu : {item.expected})
+                    </div>
+                  </div>
+                  <span
+                    className={`badge mono ${
+                      item.status === 'ok'
+                        ? 'badge-ok'
+                        : item.status === 'warn'
+                          ? 'badge-warn'
+                          : 'badge-info'
+                    }`}
+                  >
+                    {item.value}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </article>
+        )}
+
+        {/* TLS / SSL Certificates */}
+        {audit.tlsCerts && audit.tlsCerts.length > 0 && (
+          <article className="card">
+            <div className="card-header">
+              <div className="card-title">
+                <Globe size={15} color="var(--ok)" />
+                Certificats TLS / SSL ({audit.tlsCerts.length})
+              </div>
+              <span
+                className={`badge ${
+                  audit.tlsCerts.some((c) => c.status === 'crit')
+                    ? 'badge-crit'
+                    : audit.tlsCerts.some((c) => c.status === 'warn')
+                      ? 'badge-warn'
+                      : 'badge-ok'
+                }`}
+              >
+                {audit.tlsCerts.filter((c) => c.status !== 'ok').length} alerte(s)
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {audit.tlsCerts.map((cert) => (
+                <div
+                  key={cert.path}
+                  style={{
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 7,
+                    padding: '7px 10px',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                    fontSize: 11.5,
+                  }}
+                >
+                  <div style={{ minInlineSize: 0 }}>
+                    <div className="mono" style={{ fontWeight: 600 }}>{cert.domain}</div>
+                    <div className="mono trunc" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                      Expire le {cert.expiresAt} · {cert.path}
+                    </div>
+                  </div>
+                  <span
+                    className={`badge num ${
+                      cert.status === 'crit'
+                        ? 'badge-crit'
+                        : cert.status === 'warn'
+                          ? 'badge-warn'
+                          : 'badge-ok'
+                    }`}
+                  >
+                    {cert.daysRemaining < 0
+                      ? `Expiré (${Math.abs(cert.daysRemaining)}j)`
+                      : `J-${cert.daysRemaining}`}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </article>
+        )}
+
+        {/* Critical File Permissions */}
+        {audit.filePermissions && audit.filePermissions.length > 0 && (
+          <article className="card">
+            <div className="card-header">
+              <div className="card-title">
+                <FileLock2 size={15} color="var(--warn)" />
+                Permissions fichiers sensibles
+              </div>
+              <span
+                className={`badge ${
+                  audit.filePermissions.some((p) => p.status === 'crit')
+                    ? 'badge-crit'
+                    : audit.filePermissions.some((p) => p.status === 'warn')
+                      ? 'badge-warn'
+                      : 'badge-ok'
+                }`}
+              >
+                {audit.filePermissions.filter((p) => p.status === 'ok').length}/{audit.filePermissions.length} OK
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+              {audit.filePermissions.map((fp) => (
+                <div
+                  key={fp.path}
+                  style={{
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 7,
+                    padding: '6px 9px',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                    fontSize: 11.5,
+                  }}
+                >
+                  <div style={{ minInlineSize: 0 }}>
+                    <div className="mono" style={{ fontWeight: 600 }}>{fp.path}</div>
+                    <div style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>
+                      {fp.owner} · {fp.detail}
+                    </div>
+                  </div>
+                  <span
+                    className={`badge mono ${
+                      fp.status === 'crit'
+                        ? 'badge-crit'
+                        : fp.status === 'warn'
+                          ? 'badge-warn'
+                          : 'badge-ok'
+                    }`}
+                  >
+                    {fp.mode}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </article>
+        )}
       </div>
 
       {/* Recent Auth Log Raw Lines */}

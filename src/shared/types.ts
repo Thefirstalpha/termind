@@ -486,7 +486,7 @@ export interface ListeningPort {
 }
 
 export interface FirewallInfo {
-  engine: 'ufw' | 'firewalld' | 'iptables' | 'none' | 'unknown';
+  engine: 'ufw' | 'firewalld' | 'nftables' | 'iptables' | 'none' | 'unknown';
   active: boolean;
   defaultPolicy?: string;
   rules: string[];
@@ -530,16 +530,68 @@ export interface RecentLogin {
 }
 
 export interface SecurityUpdatesInfo {
-  manager: 'apt' | 'dnf' | 'yum' | 'pacman' | 'unknown';
+  manager: 'apt' | 'dnf' | 'yum' | 'pacman' | 'apk' | 'unknown';
   totalUpgradable: number;
   securityCount: number;
   packages: Array<{ name: string; version: string; isSecurity: boolean }>;
 }
 
+export interface UsersSecurityAudit {
+  uidZeroAccounts: string[];
+  sudoUsers: string[];
+  dockerUsers: string[];
+  interactiveUsers: string[];
+  emptyPasswordAccounts: string[];
+  authorizedKeysCount: number;
+}
+
+export interface KernelSysctlCheck {
+  key: string;
+  label: string;
+  value: string;
+  expected: string;
+  status: 'ok' | 'warn' | 'info';
+}
+
+export interface SystemHardeningInfo {
+  macEngine: 'selinux' | 'apparmor' | 'none';
+  macStatus: string;
+  autoUpdatesEnabled: boolean;
+  rebootRequired: boolean;
+  sysctl: KernelSysctlCheck[];
+}
+
+export interface TlsCertStatus {
+  domain: string;
+  path: string;
+  expiresAt: string;
+  daysRemaining: number;
+  status: 'ok' | 'warn' | 'crit';
+}
+
+export interface FilePermissionCheck {
+  path: string;
+  mode: string;
+  owner: string;
+  expected: string;
+  status: 'ok' | 'warn' | 'crit';
+  detail: string;
+}
+
 export interface SecurityFinding {
   id: string;
   severity: 'crit' | 'warn' | 'info' | 'ok';
-  category: 'firewall' | 'ssh' | 'ports' | 'fail2ban' | 'updates' | 'auth';
+  category:
+    | 'firewall'
+    | 'ssh'
+    | 'ports'
+    | 'fail2ban'
+    | 'updates'
+    | 'auth'
+    | 'users'
+    | 'kernel'
+    | 'tls'
+    | 'files';
   title: string;
   detail: string;
   remediationPrompt?: string;
@@ -559,6 +611,10 @@ export interface SecurityAuditSnapshot {
   recentLogins: RecentLogin[];
   recentAuthErrors: string[];
   updates: SecurityUpdatesInfo;
+  usersAudit?: UsersSecurityAudit;
+  hardening?: SystemHardeningInfo;
+  tlsCerts?: TlsCertStatus[];
+  filePermissions?: FilePermissionCheck[];
   findings: SecurityFinding[];
 }
 

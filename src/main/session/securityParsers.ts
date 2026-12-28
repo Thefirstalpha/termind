@@ -2,13 +2,18 @@ import type {
   AuthFailureAttacker,
   Fail2banInfo,
   Fail2banJail,
+  FilePermissionCheck,
   FirewallInfo,
+  KernelSysctlCheck,
   ListeningPort,
   RecentLogin,
   SecurityAuditSnapshot,
   SecurityFinding,
   SecurityUpdatesInfo,
   SshAuditRule,
+  SystemHardeningInfo,
+  TlsCertStatus,
+  UsersSecurityAudit,
 } from '../../shared/types';
 
 /**
@@ -16,12 +21,15 @@ import type {
  * Works across Debian/Ubuntu, RHEL/Rocky/Fedora, Arch and Alpine gracefully.
  */
 export const SECURITY_AUDIT_PROBE_COMMAND = `sh -c '
+export PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"
 echo "===PORTS==="
 ss -tulnp 2>/dev/null || netstat -tulnp 2>/dev/null || true
 echo "===UFW==="
 (ufw status verbose 2>/dev/null || sudo -n ufw status verbose 2>/dev/null) || echo "__NO_UFW__"
 echo "===FIREWALLD==="
 (firewall-cmd --state 2>/dev/null && firewall-cmd --list-all 2>/dev/null) || echo "__NO_FIREWALLD__"
+echo "===NFTABLES==="
+(nft list ruleset 2>/dev/null || sudo -n nft list ruleset 2>/dev/null) | head -n 60 || true
 echo "===IPTABLES==="
 (iptables -S INPUT 2>/dev/null || sudo -n iptables -S INPUT 2>/dev/null) | head -n 40 || true
 echo "===SSHD==="
@@ -53,9 +61,58 @@ elif command -v dnf >/dev/null 2>&1; then
 elif command -v yum >/dev/null 2>&1; then
   echo "__MGR__:yum"
   yum check-update --quiet 2>/dev/null | head -n 100 || true
+elif command -v apk >/dev/null 2>&1; then
+  echo "__MGR__:apk"
+  apk version -l "<" 2>/dev/null | tail -n +2 | head -n 100 || true
+elif command -v pacman >/dev/null 2>&1; then
+  echo "__MGR__:pacman"
+  pacman -Qu 2>/dev/null | head -n 100 || true
 else
   echo "__MGR__:unknown"
 fi
+echo "===USERS==="
+echo "__UID0__:$(awk -F: "\$3==0{print \$1}" /etc/passwd 2>/dev/null | tr "\\n" "," | sed "s/,$//")"
+echo "__SUDO__:$(getent group sudo wheel 2>/dev/null | cut -d: -f4 | tr "\\n" "," | sed "s/,$//")"
+echo "__DOCKER__:$(getent group docker 2>/dev/null | cut -d: -f4 | tr "\\n" "," | sed "s/,$//")"
+echo "__SHELLS__:$(awk -F: "\$7 ~ /(bash|sh|zsh|fish|dash)$/ && \$7 !~ /nologin|false/ {print \$1}" /etc/passwd 2>/dev/null | tr "\\n" "," | sed "s/,$//")"
+echo "__EMPTYPASS__:$( (awk -F: "\$2==\"\"{print \$1}" /etc/shadow 2>/dev/null || sudo -n awk -F: "\$2==\"\"{print \$1}" /etc/shadow 2>/dev/null || true) | tr "\\n" "," | sed "s/,$//")"
+echo "__AUTHKEYS__:$( (grep -c "^ssh-" ~/.ssh/authorized_keys 2>/dev/null || echo 0) | head -n 1 )"
+echo "===HARDENING==="
+if command -v getenforce >/dev/null 2>&1; then
+  echo "__MAC__:selinux:$(getenforce 2>/dev/null || echo unknown)"
+elif command -v aa-status >/dev/null 2>&1; then
+  AA=$( (aa-status --enabled 2>/dev/null && echo enabled) || (sudo -n aa-status --enabled 2>/dev/null && echo enabled) || echo installed )
+  echo "__MAC__:apparmor:$AA"
+elif [ -d /sys/kernel/security/apparmor ]; then
+  echo "__MAC__:apparmor:active"
+else
+  echo "__MAC__:none:inactive"
+fi
+if [ -f /var/run/reboot-required ]; then echo "__REBOOT__:1"; else echo "__REBOOT__:0"; fi
+if systemctl is-enabled unattended-upgrades >/dev/null 2>&1 || systemctl is-enabled dnf-automatic.timer >/dev/null 2>&1 || [ -f /etc/apt/apt.conf.d/20auto-upgrades ]; then
+  echo "__AUTOUPDATES__:1"
+else
+  echo "__AUTOUPDATES__:0"
+fi
+for k in net.ipv4.tcp_syncookies net.ipv4.ip_forward net.ipv4.conf.all.accept_redirects net.ipv4.conf.all.rp_filter kernel.randomize_va_space kernel.kptr_restrict fs.protected_hardlinks fs.protected_symlinks; do
+  v=$(sysctl -n "$k" 2>/dev/null || cat "/proc/sys/$(echo "$k" | tr . /)" 2>/dev/null || echo "?")
+  echo "__SYSCTL__:$k=$v"
+done
+echo "===TLS==="
+if command -v openssl >/dev/null 2>&1; then
+  for cert in /etc/letsencrypt/live/*/fullchain.pem /etc/nginx/ssl/*.crt /etc/nginx/ssl/*.pem /etc/ssl/private/*.crt; do
+    [ -f "$cert" ] || continue
+    EXP=$(openssl x509 -enddate -noout -in "$cert" 2>/dev/null | cut -d= -f2)
+    SUBJ=$(openssl x509 -subject -noout -in "$cert" 2>/dev/null | sed -n "s/.*CN *= *\\([^,/]*\\).*/\\1/p")
+    [ -n "$EXP" ] && echo "__CERT__:$cert|$SUBJ|$EXP"
+  done
+fi
+echo "===FILEPERMS==="
+for fp in /etc/shadow /etc/passwd /etc/ssh/sshd_config /etc/sudoers "$HOME/.ssh" "$HOME/.ssh/authorized_keys"; do
+  [ -e "$fp" ] || continue
+  ST=$(stat -c "%a|%U:%G" "$fp" 2>/dev/null || stat -f "%Lp|%Su:%Sg" "$fp" 2>/dev/null || true)
+  [ -n "$ST" ] && echo "__PERM__:$fp|$ST"
+done
 '`;
 
 function splitSections(raw: string): Record<string, string[]> {
@@ -137,7 +194,8 @@ export function parseListeningPorts(lines: string[]): ListeningPort[] {
 export function parseFirewall(
   ufwLines: string[],
   fwdLines: string[],
-  iptLines: string[]
+  iptLines: string[],
+  nftLines: string[] = []
 ): FirewallInfo {
   const ufwRaw = ufwLines.join('\n').trim();
   if (ufwRaw && !ufwRaw.includes('__NO_UFW__') && /Status:/i.test(ufwRaw)) {
@@ -169,6 +227,19 @@ export function parseFirewall(
     };
   }
 
+  const nftClean = nftLines.filter((l) => l.trim().length > 0);
+  if (nftClean.some((l) => /\btable\s+(inet|ip|ip6)\b/.test(l))) {
+    const hasDrop = nftClean.some((l) => /policy\s+(drop|reject)/i.test(l));
+    const ruleLines = nftClean.filter((l) => /\b(accept|drop|reject|chain|policy)\b/i.test(l)).map((l) => l.trim());
+    return {
+      engine: 'nftables',
+      active: hasDrop || ruleLines.length > 2,
+      defaultPolicy: hasDrop ? 'policy drop/reject détectée' : 'nftables ruleset actif',
+      rules: ruleLines.slice(0, 30),
+      rawOutput: nftClean.join('\n'),
+    };
+  }
+
   const iptClean = iptLines.filter((l) => l.trim().startsWith('-'));
   if (iptClean.length > 0) {
     const policyLine = iptClean.find((l) => l.startsWith('-P INPUT'));
@@ -187,7 +258,7 @@ export function parseFirewall(
     engine: 'none',
     active: false,
     rules: [],
-    rawOutput: 'Aucun pare-feu détecté (ou privilèges insuffisants pour lire ufw/iptables).',
+    rawOutput: 'Aucun pare-feu détecté (ou privilèges insuffisants pour lire ufw/nftables/iptables).',
   };
 }
 
@@ -412,6 +483,24 @@ export function parseUpdates(lines: string[]): SecurityUpdatesInfo {
           isSecurity: /sec|updates/i.test(cols[2]),
         });
       }
+    } else if (manager === 'apk') {
+      const cols = line.trim().split(/\s+/);
+      if (cols.length >= 3) {
+        packages.push({
+          name: cols[0],
+          version: cols[2] || cols[1],
+          isSecurity: /(openssl|openssh|curl|busybox|musl|sudo|zlib|libcrypto|libssl)/i.test(cols[0]),
+        });
+      }
+    } else if (manager === 'pacman') {
+      const cols = line.trim().split(/\s+/);
+      if (cols.length >= 4) {
+        packages.push({
+          name: cols[0],
+          version: cols[3],
+          isSecurity: /(openssl|openssh|linux|systemd|sudo|curl|glibc)/i.test(cols[0]),
+        });
+      }
     }
   }
 
@@ -421,6 +510,158 @@ export function parseUpdates(lines: string[]): SecurityUpdatesInfo {
     securityCount: packages.filter((p) => p.isSecurity).length,
     packages: packages.slice(0, 50),
   };
+}
+
+function splitCsvUnique(val?: string): string[] {
+  if (!val) return [];
+  return [...new Set(val.split(',').map((s) => s.trim()).filter(Boolean))];
+}
+
+export function parseUsersAudit(lines: string[]): UsersSecurityAudit {
+  const map = new Map<string, string>();
+  for (const line of lines) {
+    const idx = line.indexOf(':');
+    if (idx > 0) map.set(line.slice(0, idx).trim(), line.slice(idx + 1).trim());
+  }
+  return {
+    uidZeroAccounts: splitCsvUnique(map.get('__UID0__')),
+    sudoUsers: splitCsvUnique(map.get('__SUDO__')),
+    dockerUsers: splitCsvUnique(map.get('__DOCKER__')),
+    interactiveUsers: splitCsvUnique(map.get('__SHELLS__')),
+    emptyPasswordAccounts: splitCsvUnique(map.get('__EMPTYPASS__')),
+    authorizedKeysCount: Number.parseInt(map.get('__AUTHKEYS__') || '0', 10) || 0,
+  };
+}
+
+const SYSCTL_SPEC: Array<{ key: string; label: string; expected: string; check: (v: string) => 'ok' | 'warn' | 'info' }> = [
+  { key: 'net.ipv4.tcp_syncookies', label: 'Protection SYN Flood (tcp_syncookies)', expected: '1', check: (v) => (v === '1' ? 'ok' : 'warn') },
+  { key: 'kernel.randomize_va_space', label: 'ASLR Mémoire (randomize_va_space)', expected: '2', check: (v) => (v === '2' ? 'ok' : 'warn') },
+  { key: 'net.ipv4.conf.all.accept_redirects', label: 'Refus redirections ICMP', expected: '0', check: (v) => (v === '0' ? 'ok' : 'warn') },
+  { key: 'net.ipv4.conf.all.rp_filter', label: 'Anti-spoofing IP (rp_filter)', expected: '1', check: (v) => (v === '1' || v === '2' ? 'ok' : 'warn') },
+  { key: 'kernel.kptr_restrict', label: 'Masquage pointeurs noyau (kptr_restrict)', expected: '1 ou 2', check: (v) => (v === '1' || v === '2' ? 'ok' : 'warn') },
+  { key: 'fs.protected_hardlinks', label: 'Protection hardlinks', expected: '1', check: (v) => (v === '1' ? 'ok' : 'warn') },
+  { key: 'fs.protected_symlinks', label: 'Protection symlinks', expected: '1', check: (v) => (v === '1' ? 'ok' : 'warn') },
+  { key: 'net.ipv4.ip_forward', label: 'Routage IP (ip_forward)', expected: '0 (1 si Docker/VPN)', check: (v) => (v === '0' ? 'ok' : 'info') },
+];
+
+export function parseHardening(lines: string[]): SystemHardeningInfo {
+  let macEngine: SystemHardeningInfo['macEngine'] = 'none';
+  let macStatus = 'inactif';
+  let autoUpdatesEnabled = false;
+  let rebootRequired = false;
+  const sysctlMap = new Map<string, string>();
+
+  for (const line of lines) {
+    if (line.startsWith('__MAC__:')) {
+      const [, eng, st] = line.split(':');
+      if (eng === 'selinux' || eng === 'apparmor') macEngine = eng;
+      macStatus = st?.trim() || 'inconnu';
+    } else if (line.startsWith('__REBOOT__:')) {
+      rebootRequired = line.endsWith(':1');
+    } else if (line.startsWith('__AUTOUPDATES__:')) {
+      autoUpdatesEnabled = line.endsWith(':1');
+    } else if (line.startsWith('__SYSCTL__:')) {
+      const rest = line.slice('__SYSCTL__:'.length);
+      const eq = rest.indexOf('=');
+      if (eq > 0) sysctlMap.set(rest.slice(0, eq).trim(), rest.slice(eq + 1).trim());
+    }
+  }
+
+  const sysctl: KernelSysctlCheck[] = SYSCTL_SPEC.map((spec) => {
+    const val = sysctlMap.get(spec.key) ?? '?';
+    return {
+      key: spec.key,
+      label: spec.label,
+      value: val,
+      expected: spec.expected,
+      status: val === '?' ? 'info' : spec.check(val),
+    };
+  });
+
+  return { macEngine, macStatus, autoUpdatesEnabled, rebootRequired, sysctl };
+}
+
+export function parseTlsCerts(lines: string[]): TlsCertStatus[] {
+  const certs: TlsCertStatus[] = [];
+  const now = Date.now();
+  for (const line of lines) {
+    if (!line.startsWith('__CERT__:')) continue;
+    const [certPath, subject, expRaw] = line.slice('__CERT__:'.length).split('|');
+    if (!certPath || !expRaw) continue;
+    const parsedDate = Date.parse(expRaw.trim());
+    if (Number.isNaN(parsedDate)) continue;
+    const daysRemaining = Math.floor((parsedDate - now) / 86400000);
+    const domain =
+      subject?.trim() ||
+      certPath.match(/\/live\/([^/]+)\//)?.[1] ||
+      certPath.split('/').pop() ||
+      certPath;
+    certs.push({
+      domain,
+      path: certPath.trim(),
+      expiresAt: new Date(parsedDate).toISOString().slice(0, 10),
+      daysRemaining,
+      status: daysRemaining <= 7 ? 'crit' : daysRemaining <= 21 ? 'warn' : 'ok',
+    });
+  }
+  return certs.sort((a, b) => a.daysRemaining - b.daysRemaining);
+}
+
+export function parseFilePermissions(lines: string[]): FilePermissionCheck[] {
+  const checks: FilePermissionCheck[] = [];
+  for (const line of lines) {
+    if (!line.startsWith('__PERM__:')) continue;
+    const [fp, modeStr, owner] = line.slice('__PERM__:'.length).split('|');
+    if (!fp || !modeStr) continue;
+    const modeNum = Number.parseInt(modeStr, 8);
+    let expected = '644';
+    let status: FilePermissionCheck['status'] = 'ok';
+    let detail = 'Permissions conformes.';
+
+    if (fp === '/etc/shadow') {
+      expected = '640 / 600 / 000';
+      if ((modeNum & 0o007) !== 0) {
+        status = 'crit';
+        detail = 'CRITIQUE : /etc/shadow est lisible par tous les utilisateurs (other) !';
+      } else if (modeNum > 0o640) {
+        status = 'warn';
+        detail = 'Restreindre /etc/shadow à 640 ou 600.';
+      }
+    } else if (fp === '/etc/sudoers') {
+      expected = '440 / 400';
+      if ((modeNum & 0o007) !== 0 || (modeNum & 0o022) !== 0) {
+        status = 'crit';
+        detail = '/etc/sudoers ne doit pas être modifiable ni lisible par "other" (attendu 440).';
+      }
+    } else if (fp === '/etc/ssh/sshd_config') {
+      expected = '600 / 644';
+      if ((modeNum & 0o022) !== 0) {
+        status = 'crit';
+        detail = 'sshd_config est modifiable par le groupe ou par tous !';
+      }
+    } else if (fp.endsWith('/.ssh')) {
+      expected = '700';
+      if ((modeNum & 0o077) !== 0) {
+        status = 'warn';
+        detail = 'Le dossier ~/.ssh devrait être en 700 (chmod 700 ~/.ssh).';
+      }
+    } else if (fp.endsWith('/authorized_keys')) {
+      expected = '600';
+      if ((modeNum & 0o077) !== 0) {
+        status = 'warn';
+        detail = 'authorized_keys devrait être en 600 (chmod 600 ~/.ssh/authorized_keys).';
+      }
+    } else if (fp === '/etc/passwd') {
+      expected = '644';
+      if ((modeNum & 0o022) !== 0) {
+        status = 'crit';
+        detail = '/etc/passwd est modifiable par des utilisateurs non-root !';
+      }
+    }
+
+    checks.push({ path: fp, mode: modeStr, owner: owner || 'root:root', expected, status, detail });
+  }
+  return checks;
 }
 
 export function buildSecurityScoreAndFindings(
@@ -508,8 +749,8 @@ export function buildSecurityScoreAndFindings(
     });
   }
 
-  // 4. Sensitive exposed ports (databases / redis / docker API)
-  const riskyPorts = new Set([23, 3306, 5432, 6379, 27017, 2375, 9200]);
+  // 4. Sensitive exposed ports (FTP, Telnet, RPC, SMB, databases, Redis, Docker API, Memcached)
+  const riskyPorts = new Set([21, 23, 111, 445, 2375, 3306, 5432, 6379, 9200, 11211, 27017]);
   const exposedRisky = audit.ports.filter((p) => p.exposed && riskyPorts.has(p.port));
   if (exposedRisky.length > 0) {
     score -= Math.min(20, exposedRisky.length * 10);
@@ -552,6 +793,94 @@ export function buildSecurityScoreAndFindings(
     });
   }
 
+  // 7. Privileged accounts & empty passwords
+  if (audit.usersAudit) {
+    const extraUid0 = audit.usersAudit.uidZeroAccounts.filter((u) => u !== 'root');
+    if (extraUid0.length > 0) {
+      score -= 25;
+      findings.push({
+        id: 'users-uid0',
+        severity: 'crit',
+        category: 'users',
+        title: `Compte(s) supplémentaire(s) avec UID 0 détecté(s) : ${extraUid0.join(', ')}`,
+        detail: 'Seul "root" doit posséder l’UID 0 sur un système Linux.',
+        remediationPrompt: `Vérifie les comptes ayant l’UID 0 (${extraUid0.join(', ')}) dans /etc/passwd et propose un plan de remédiation.`,
+      });
+    }
+    if (audit.usersAudit.emptyPasswordAccounts.length > 0) {
+      score -= 20;
+      findings.push({
+        id: 'users-empty-pass',
+        severity: 'crit',
+        category: 'users',
+        title: `Compte(s) sans mot de passe dans /etc/shadow : ${audit.usersAudit.emptyPasswordAccounts.join(', ')}`,
+        detail: 'Des comptes actifs sans mot de passe représentent un risque critique d’élévation de privilèges.',
+        remediationPrompt: `Vérifie les comptes sans mot de passe (${audit.usersAudit.emptyPasswordAccounts.join(', ')}) et propose comment les verrouiller avec passwd -l.`,
+      });
+    }
+  }
+
+  // 8. TLS certificates expiration
+  if (audit.tlsCerts && audit.tlsCerts.length > 0) {
+    const expiring = audit.tlsCerts.filter((c) => c.status !== 'ok');
+    if (expiring.length > 0) {
+      const hasExpiredOrCrit = expiring.some((c) => c.status === 'crit');
+      score -= hasExpiredOrCrit ? 12 : 5;
+      findings.push({
+        id: 'tls-expiring',
+        severity: hasExpiredOrCrit ? 'crit' : 'warn',
+        category: 'tls',
+        title: `${expiring.length} certificat(s) TLS expiré(s) ou proche(s) d’expiration`,
+        detail: expiring
+          .map((c) => `${c.domain} (${c.daysRemaining < 0 ? `expiré depuis ${Math.abs(c.daysRemaining)}j` : `expire dans ${c.daysRemaining}j`})`)
+          .join(', '),
+        remediationPrompt: 'Vérifie le renouvellement automatique Certbot / TLS sur ce serveur et propose la commande de renouvellement.',
+      });
+    }
+  }
+
+  // 9. Critical file permissions
+  if (audit.filePermissions && audit.filePermissions.length > 0) {
+    const badPerms = audit.filePermissions.filter((p) => p.status !== 'ok');
+    if (badPerms.length > 0) {
+      const hasCrit = badPerms.some((p) => p.status === 'crit');
+      score -= hasCrit ? 15 : 5;
+      findings.push({
+        id: 'file-perms',
+        severity: hasCrit ? 'crit' : 'warn',
+        category: 'files',
+        title: `${badPerms.length} fichier(s) système avec permissions trop permissives`,
+        detail: badPerms.map((p) => `${p.path} (${p.mode}, attendu ${p.expected})`).join(', '),
+        remediationPrompt: `Propose les commandes chmod/chown exactes pour corriger les permissions de : ${badPerms.map((p) => p.path).join(', ')}.`,
+      });
+    }
+  }
+
+  // 10. Kernel hardening & pending reboot
+  if (audit.hardening) {
+    const weakSysctl = audit.hardening.sysctl.filter((s) => s.status === 'warn');
+    if (weakSysctl.length >= 2) {
+      score -= Math.min(8, weakSysctl.length * 2);
+      findings.push({
+        id: 'kernel-sysctl',
+        severity: 'warn',
+        category: 'kernel',
+        title: `${weakSysctl.length} paramètre(s) noyau sysctl à durcir`,
+        detail: weakSysctl.map((s) => `${s.key}=${s.value} (attendu ${s.expected})`).join(', '),
+        remediationPrompt: `Propose un fichier /etc/sysctl.d/99-hardening.conf pour durcir ces paramètres noyau : ${weakSysctl.map((s) => s.key).join(', ')}.`,
+      });
+    }
+    if (audit.hardening.rebootRequired) {
+      findings.push({
+        id: 'reboot-required',
+        severity: 'info',
+        category: 'updates',
+        title: 'Redémarrage serveur requis (/var/run/reboot-required)',
+        detail: 'Une mise à jour noyau ou glibc est installée mais ne sera active qu’après redémarrage.',
+      });
+    }
+  }
+
   score = Math.max(0, Math.min(100, score));
   const grade: SecurityAuditSnapshot['grade'] =
     score >= 90 ? 'A' : score >= 78 ? 'B' : score >= 64 ? 'C' : score >= 45 ? 'D' : 'F';
@@ -565,12 +894,21 @@ export function parseSecurityAuditProbe(
 ): SecurityAuditSnapshot {
   const sections = splitSections(raw);
   const ports = parseListeningPorts(sections.PORTS ?? []);
-  const firewall = parseFirewall(sections.UFW ?? [], sections.FIREWALLD ?? [], sections.IPTABLES ?? []);
+  const firewall = parseFirewall(
+    sections.UFW ?? [],
+    sections.FIREWALLD ?? [],
+    sections.IPTABLES ?? [],
+    sections.NFTABLES ?? []
+  );
   const sshConfig = parseSshConfigAudit(sections.SSHD ?? []);
   const fail2ban = parseFail2ban(sections.FAIL2BAN ?? []);
   const recentLogins = parseRecentLogins(sections.LAST ?? []);
   const auth = parseAuthLogFailures(sections.AUTHLOG ?? []);
   const updates = parseUpdates(sections.UPDATES ?? []);
+  const usersAudit = parseUsersAudit(sections.USERS ?? []);
+  const hardening = parseHardening(sections.HARDENING ?? []);
+  const tlsCerts = parseTlsCerts(sections.TLS ?? []);
+  const filePermissions = parseFilePermissions(sections.FILEPERMS ?? []);
 
   const partial = {
     timestamp: Date.now(),
@@ -584,6 +922,10 @@ export function parseSecurityAuditProbe(
     recentLogins,
     recentAuthErrors: auth.recentAuthErrors,
     updates,
+    usersAudit,
+    hardening,
+    tlsCerts,
+    filePermissions,
   };
 
   return {

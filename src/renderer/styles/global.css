@@ -1634,6 +1634,17 @@ table.data-table tbody tr.selected {
   font-size: 11px;
 }
 
+.sec-kv-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+}
+
 .tool-card.pending {
   border-color: rgba(251, 191, 36, 0.55);
   background: rgba(251, 191, 36, 0.05);
