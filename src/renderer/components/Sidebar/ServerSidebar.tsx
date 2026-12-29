@@ -7,6 +7,7 @@ import {
   Edit3,
   KeyRound,
   Layers,
+  LogOut,
   Plus,
   Search,
   Server,
@@ -29,6 +30,8 @@ interface ServerSidebarProps {
   activeMetrics: SystemMetricsSnapshot | null;
   connectingProfileId: string | null;
   width?: number;
+  demoMode?: boolean;
+  onExitDemo?: () => void;
   onCollapsedChange?: (collapsed: boolean) => void;
   onConnectProfile: (profile: ServerProfile, environmentId?: string) => void;
   onSelectSession: (sessionId: string) => void;
@@ -46,6 +49,8 @@ export const ServerSidebar: React.FC<ServerSidebarProps> = ({
   activeMetrics,
   connectingProfileId,
   width,
+  demoMode = false,
+  onExitDemo,
   onCollapsedChange,
   onConnectProfile,
   onSelectSession,
@@ -169,25 +174,46 @@ export const ServerSidebar: React.FC<ServerSidebarProps> = ({
       aria-label="Gestionnaire de connexions SSH"
     >
       <div className="sidebar-header">
-        <span className="sidebar-title">{t.sidebar.servers} ({profiles.length})</span>
+        <span className="sidebar-title">
+          {demoMode ? t.titlebar.demoMode : `${t.sidebar.servers} (${profiles.length})`}
+        </span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={onOpenSshConfig}
-            title={t.sidebar.sshConfigTitle}
-            aria-label={t.sidebar.sshConfigTitle}
-          >
-            <KeyRound size={14} color="var(--accent)" />
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
-            onClick={onNewProfile}
-            title={t.sidebar.newServerTitle}
-          >
-            <Plus size={13} /> {t.common.new}
-          </button>
+          {demoMode ? (
+            onExitDemo && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{
+                  borderColor: 'rgba(251, 191, 36, 0.45)',
+                  color: '#fde68a',
+                }}
+                onClick={onExitDemo}
+                title={t.titlebar.exitDemoTitle}
+              >
+                <LogOut size={12} /> {t.titlebar.exitDemo}
+              </button>
+            )
+          ) : (
+            <>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={onOpenSshConfig}
+                title={t.sidebar.sshConfigTitle}
+                aria-label={t.sidebar.sshConfigTitle}
+              >
+                <KeyRound size={14} color="var(--accent)" />
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={onNewProfile}
+                title={t.sidebar.newServerTitle}
+              >
+                <Plus size={13} /> {t.common.new}
+              </button>
+            </>
+          )}
           <button
             type="button"
             className="icon-btn"

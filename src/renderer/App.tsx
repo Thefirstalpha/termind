@@ -14,8 +14,10 @@ import {
   KeyRound,
   Layers,
   ListChecks,
+  LogOut,
   Maximize2,
   Minus,
+  Palette,
   PanelLeft,
   Plus,
   ScrollText,
@@ -61,6 +63,7 @@ import { MacroModal } from './components/Macros/MacroModal';
 import { SecretModal } from './components/Macros/SecretModal';
 import { ProfileModal } from './components/Modals/ProfileModal';
 import { SshConfigModal } from './components/Modals/SshConfigModal';
+import { OnboardingModal } from './components/Modals/OnboardingModal';
 import { ResizeHandle } from './components/Common/ResizeHandle';
 import { AgentModal } from './components/Modals/AgentModal';
 import { AiSettingsModal } from './components/Modals/AiSettingsModal';
@@ -207,6 +210,29 @@ export const App: React.FC = () => {
   const [isMaximized, setIsMaximized] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastCounter = useRef(1);
+
+  // First-launch setup wizard, Appearance modal & isolated Demo Pack state
+  const [isFirstLaunch, setIsFirstLaunch] = useState(() => {
+    try {
+      return window.localStorage.getItem('termind:onboarded') !== '1';
+    } catch {
+      return false;
+    }
+  });
+  const [onboardingOpen, setOnboardingOpen] = useState(() => {
+    try {
+      return window.localStorage.getItem('termind:onboarded') !== '1';
+    } catch {
+      return false;
+    }
+  });
+  const [demoMode, setDemoMode] = useState(() => {
+    try {
+      return window.localStorage.getItem('termind:demoMode') === '1';
+    } catch {
+      return false;
+    }
+  });
 
   const openLogsAt = useCallback((logId?: string | null) => {
     setLogsOpen(true);
@@ -1031,6 +1057,64 @@ export const App: React.FC = () => {
   };
 
   const demoProfile = profiles.find((p) => p.isDemo);
+  const visibleProfiles = useMemo(
+    () => (demoMode ? profiles.filter((p) => p.isDemo) : profiles.filter((p) => !p.isDemo)),
+    [profiles, demoMode]
+  );
+
+  const handleExitDemo = useCallback(async () => {
+    const demoSessions = sessions.filter((s) => s.isDemo);
+    for (const ds of demoSessions) {
+      await window.termind.disconnectSession(ds.sessionId);
+    }
+    if (demoSessions.length > 0) {
+      const removedIds = new Set(demoSessions.map((d) => d.sessionId));
+      setSplitPane((prev) => (prev && removedIds.has(prev.sessionId) ? null : prev));
+      setSessions((prev) => {
+        const remaining = prev.filter((s) => !removedIds.has(s.sessionId));
+        if (activeSessionId && removedIds.has(activeSessionId)) {
+          setActiveSessionId(remaining[0]?.sessionId ?? null);
+        }
+        return remaining;
+      });
+      setSessionStateMap((prev) => {
+        const copy = { ...prev };
+        for (const id of removedIds) delete copy[id];
+        return copy;
+      });
+    }
+    setDemoMode(false);
+    try {
+      window.localStorage.setItem('termind:demoMode', '0');
+    } catch {
+      // ignore
+    }
+  }, [sessions, activeSessionId]);
+
+  const handleCompleteOnboarding = useCallback(
+    async (useDemoPack: boolean) => {
+      try {
+        window.localStorage.setItem('termind:onboarded', '1');
+        window.localStorage.setItem('termind:demoMode', useDemoPack ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      setIsFirstLaunch(false);
+      setOnboardingOpen(false);
+
+      if (useDemoPack) {
+        setDemoMode(true);
+        if (demoProfile && !sessions.some((s) => s.isDemo)) {
+          void handleConnectProfile(demoProfile);
+        }
+      } else if (demoMode) {
+        await handleExitDemo();
+      } else {
+        setDemoMode(false);
+      }
+    },
+    [demoMode, demoProfile, sessions, handleConnectProfile, handleExitDemo]
+  );
 
   return (
     <div className="app-shell">
@@ -1097,23 +1181,42 @@ export const App: React.FC = () => {
                 </div>
               );
             })}
-            <button
-              type="button"
-              className="icon-btn"
-              title="Ajouter un serveur SSH"
-              aria-label="Ajouter un serveur SSH"
-              onClick={() => {
-                setEditingProfile(null);
-                setProfileModalOpen(true);
-              }}
-            >
-              <Plus size={14} />
-            </button>
+            {!demoMode && (
+              <button
+                type="button"
+                className="icon-btn"
+                title={t.titlebar.addServerTitle}
+                aria-label={t.titlebar.addServerTitle}
+                onClick={() => {
+                  setEditingProfile(null);
+                  setProfileModalOpen(true);
+                }}
+              >
+                <Plus size={14} />
+              </button>
+            )}
           </div>
         </div>
 
         <div className="titlebar-right">
-          {activeSession && (
+          {demoMode && (
+            <button
+              type="button"
+              className="tb-pill"
+              style={{
+                borderColor: 'rgba(251, 191, 36, 0.5)',
+                background: 'var(--warn-dim)',
+                color: '#fde68a',
+              }}
+              onClick={() => void handleExitDemo()}
+              title={t.titlebar.exitDemoTitle}
+            >
+              <LogOut size={12} />
+              <span>{t.titlebar.exitDemo}</span>
+            </button>
+          )}
+
+          {activeSession && !activeSession.isDemo && (
             <button
               type="button"
               className={`tb-pill ${activeSession.telemetryMode === 'agent' ? 'agent-active' : ''}`}
@@ -1124,9 +1227,7 @@ export const App: React.FC = () => {
               <span>
                 {activeSession.telemetryMode === 'agent'
                   ? t.titlebar.agent500ms
-                  : activeSession.telemetryMode === 'demo'
-                    ? t.titlebar.demoMode
-                    : t.titlebar.agentlessSsh}
+                  : t.titlebar.agentlessSsh}
               </span>
             </button>
           )}
@@ -1218,6 +1319,16 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="icon-btn"
+            onClick={() => setOnboardingOpen(true)}
+            title={t.titlebar.appearanceTitle}
+            aria-label={t.titlebar.appearanceTitle}
+          >
+            <Palette size={14} />
+          </button>
+
+          <button
+            type="button"
+            className="icon-btn"
             onClick={() => setAiSettingsOpen(true)}
             title={t.titlebar.aiSettingsTitle}
             aria-label={t.titlebar.aiSettingsTitle}
@@ -1260,12 +1371,14 @@ export const App: React.FC = () => {
       {/* Main 3-column Body */}
       <div className="app-body">
         <ServerSidebar
-          profiles={profiles}
+          profiles={visibleProfiles}
           sessions={sessions}
           activeSessionId={activeSessionId}
           activeMetrics={activeSnapshot}
           connectingProfileId={connectingProfileId}
           width={sidebarWidth}
+          demoMode={demoMode}
+          onExitDemo={() => void handleExitDemo()}
           onCollapsedChange={setSidebarCollapsed}
           onConnectProfile={(p, envId) => void handleConnectProfile(p, envId)}
           onSelectSession={(sid) => {
@@ -1386,34 +1499,53 @@ export const App: React.FC = () => {
                 </div>
 
                 <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', paddingTop: 4 }}>
-                  {demoProfile && (
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      disabled={connectingProfileId !== null}
-                      onClick={() => void handleConnectProfile(demoProfile)}
-                    >
-                      <Sparkles size={14} /> {t.welcome.btnDemo}
-                    </button>
+                  {demoMode ? (
+                    <>
+                      {demoProfile && (
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          disabled={connectingProfileId !== null}
+                          onClick={() => void handleConnectProfile(demoProfile)}
+                        >
+                          <Sparkles size={14} /> {t.welcome.btnDemo}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => void handleExitDemo()}
+                      >
+                        <LogOut size={14} /> {t.titlebar.exitDemo}
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => {
+                          setEditingProfile(null);
+                          setProfileModalOpen(true);
+                        }}
+                      >
+                        <Server size={14} /> {t.welcome.btnAddSsh}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => setAiSettingsOpen(true)}
+                      >
+                        <Settings2 size={14} /> {t.welcome.btnConfigAi}
+                      </button>
+                    </>
                   )}
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => {
-                      setEditingProfile(null);
-                      setProfileModalOpen(true);
-                    }}
-                  >
-                    <Server size={14} /> {t.welcome.btnAddSsh}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => setAiSettingsOpen(true)}
-                  >
-                    <Settings2 size={14} /> {t.welcome.btnConfigAi}
-                  </button>
                 </div>
+                {demoMode && (
+                  <p style={{ margin: 0, fontSize: 11.5, color: 'var(--warn)' }}>
+                    {t.welcome.demoLockedHint}
+                  </p>
+                )}
               </div>
             </div>
           ) : (
@@ -2079,6 +2211,14 @@ export const App: React.FC = () => {
           </>
         )}
       </div>
+
+      <OnboardingModal
+        open={onboardingOpen}
+        isFirstLaunch={isFirstLaunch}
+        currentDemoMode={demoMode}
+        onComplete={(useDemo) => void handleCompleteOnboarding(useDemo)}
+        onClose={() => setOnboardingOpen(false)}
+      />
 
       {/* Native <dialog> Modals */}
       <ProfileModal

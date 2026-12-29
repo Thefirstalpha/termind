@@ -6,6 +6,7 @@ import { SearchAddon } from '@xterm/addon-search';
 import { WebglAddon } from '@xterm/addon-webgl';
 import '@xterm/xterm/css/xterm.css';
 import { ChevronDown, ChevronUp, Search, X } from 'lucide-react';
+import { useTheme } from '../../theme';
 
 interface TerminalPaneProps {
   sessionId: string;
@@ -20,6 +21,9 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   visible,
   fontSize = 13.5,
 }) => {
+  const { theme } = useTheme();
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -41,29 +45,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       lineHeight: 1.25,
       scrollback: 6000,
       allowProposedApi: true,
-      theme: {
-        background: '#070b11',
-        foreground: '#e2e8f0',
-        cursor: '#22d3ee',
-        cursorAccent: '#070b11',
-        selectionBackground: 'rgba(34, 211, 238, 0.28)',
-        black: '#0f172a',
-        red: '#fb7185',
-        green: '#34d399',
-        yellow: '#fbbf24',
-        blue: '#38bdf8',
-        magenta: '#c084fc',
-        cyan: '#22d3ee',
-        white: '#e2e8f0',
-        brightBlack: '#475569',
-        brightRed: '#fda4af',
-        brightGreen: '#6ee7b7',
-        brightYellow: '#fde68a',
-        brightBlue: '#7dd3fc',
-        brightMagenta: '#d8b4fe',
-        brightCyan: '#67e8f9',
-        brightWhite: '#f8fafc',
-      },
+      theme: themeRef.current.terminalTheme,
     });
 
     const fit = new FitAddon();
@@ -220,6 +202,12 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       searchRef.current = null;
     };
   }, [sessionId, terminalId]);
+
+  useEffect(() => {
+    if (termRef.current) {
+      termRef.current.options.theme = theme.terminalTheme;
+    }
+  }, [theme]);
 
   useEffect(() => {
     if (termRef.current) {

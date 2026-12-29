@@ -42,6 +42,94 @@
   accent-color: var(--accent);
 }
 
+[data-theme='emerald'] {
+  --bg-canvas: #070d0b;
+  --bg-surface: #0b1411;
+  --bg-card: #101d18;
+  --bg-elevated: #14251e;
+  --bg-hover: #192f26;
+  --bg-active: #1e3a2f;
+  --bg-terminal: #050a08;
+  --border: rgba(110, 231, 183, 0.13);
+  --border-strong: rgba(110, 231, 183, 0.24);
+  --border-accent: rgba(16, 185, 129, 0.5);
+  --text-primary: #e6f4ee;
+  --text-secondary: #92b3a4;
+  --text-muted: #5f7f71;
+  --accent: #10b981;
+  --accent-dim: rgba(16, 185, 129, 0.15);
+  --ai-accent: #2dd4bf;
+  --ai-dim: rgba(45, 212, 191, 0.14);
+  --scrollbar-thumb: #3c6152;
+  --scrollbar-track: #0b1411;
+}
+
+[data-theme='amber'] {
+  --bg-canvas: #0f0c08;
+  --bg-surface: #16120c;
+  --bg-card: #1c1710;
+  --bg-elevated: #241e15;
+  --bg-hover: #2d251a;
+  --bg-active: #372d1f;
+  --bg-terminal: #0c0906;
+  --border: rgba(251, 191, 36, 0.14);
+  --border-strong: rgba(251, 191, 36, 0.25);
+  --border-accent: rgba(245, 158, 11, 0.5);
+  --text-primary: #f5efe6;
+  --text-secondary: #bca98f;
+  --text-muted: #84725a;
+  --accent: #f59e0b;
+  --accent-dim: rgba(245, 158, 11, 0.15);
+  --ai-accent: #fb923c;
+  --ai-dim: rgba(251, 146, 60, 0.15);
+  --scrollbar-thumb: #69563c;
+  --scrollbar-track: #16120c;
+}
+
+[data-theme='violet'] {
+  --bg-canvas: #0b0914;
+  --bg-surface: #110e1e;
+  --bg-card: #161228;
+  --bg-elevated: #1e1836;
+  --bg-hover: #261f44;
+  --bg-active: #302754;
+  --bg-terminal: #080610;
+  --border: rgba(192, 132, 252, 0.14);
+  --border-strong: rgba(192, 132, 252, 0.25);
+  --border-accent: rgba(168, 85, 247, 0.5);
+  --text-primary: #f1ecfe;
+  --text-secondary: #a89bc9;
+  --text-muted: #706296;
+  --accent: #a855f7;
+  --accent-dim: rgba(168, 85, 247, 0.16);
+  --ai-accent: #38bdf8;
+  --ai-dim: rgba(56, 189, 248, 0.15);
+  --scrollbar-thumb: #594b82;
+  --scrollbar-track: #110e1e;
+}
+
+[data-theme='nord'] {
+  --bg-canvas: #1c212b;
+  --bg-surface: #212733;
+  --bg-card: #262d3b;
+  --bg-elevated: #2e3647;
+  --bg-hover: #353f52;
+  --bg-active: #3d485e;
+  --bg-terminal: #191e27;
+  --border: rgba(216, 222, 233, 0.12);
+  --border-strong: rgba(216, 222, 233, 0.22);
+  --border-accent: rgba(136, 192, 208, 0.5);
+  --text-primary: #eceff4;
+  --text-secondary: #b5c0d4;
+  --text-muted: #7f8ca3;
+  --accent: #88c0d0;
+  --accent-dim: rgba(136, 192, 208, 0.16);
+  --ai-accent: #b48ead;
+  --ai-dim: rgba(180, 142, 173, 0.16);
+  --scrollbar-thumb: #52607a;
+  --scrollbar-track: #212733;
+}
+
 *,
 *::before,
 *::after {

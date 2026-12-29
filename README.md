@@ -61,9 +61,10 @@ Want to try it right away? Termind includes a **built-in interactive Demo Server
 - **Always Under Your Control**: read-only diagnostics run automatically while every system change waits for your explicit approval — with live command output, editable commands, `No limit` mode for long tasks, per-command **Kill**, **Stop**, and **Retry** controls.
 - **Persistent Multi-Session History**: keep separate AI conversations per server and pick up right where you left off.
 
-### Complete Audit Logs & Multi-Language Interface
+### Complete Audit Logs, Themes & Multi-Language Interface
 - **Full Activity Trace (`Ctrl+Shift+L`)**: inspect complete, untruncated command outputs and errors with automatic secret redaction and one-click export.
-- **English & French Included**: English by default, with an instant `EN / FR` switcher in the top bar and an easy-to-extend language pack system.
+- **5 Built-in Color Themes**: switch between Midnight Cyan, Emerald Ops, Solar Amber, Nebula Violet, and Nord Frost — syncing both the UI and terminal palette.
+- **English & French Included**: English by default, with a first-launch setup popup to pick your language, theme, and optional Demo Pack.
 
 ---
 
