@@ -1,0 +1,67 @@
+appId: com.thefirstalpha.termind
+productName: Termind
+copyright: Copyright © 2026 Thefirstalpha
+
+directories:
+  output: release
+  buildResources: resources
+
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - resources/**/*
+  - package.json
+
+asar: true
+
+win:
+  icon: resources/icons/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Termind
+  artifactName: Termind-${version}-win-${arch}-setup.${ext}
+
+portable:
+  artifactName: Termind-${version}-win-${arch}-portable.${ext}
+
+mac:
+  icon: resources/icons/icon.png
+  category: public.app-category.developer-tools
+  identity: null
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+    - target: zip
+      arch:
+        - arm64
+        - x64
+  artifactName: Termind-${version}-mac-${arch}.${ext}
+
+linux:
+  icon: resources/icons/icon.png
+  category: Utility
+  maintainer: Thefirstalpha
+  target:
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64
+    - target: tar.gz
+      arch:
+        - x64
+  artifactName: Termind-${version}-linux-${arch}.${ext}

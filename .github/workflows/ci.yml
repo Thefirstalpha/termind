@@ -6,9 +6,19 @@ on:
   pull_request:
     branches: [main, master]
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -30,8 +40,12 @@ jobs:
       - name: TypeScript typecheck
         run: pnpm typecheck
 
+      - name: Run unit tests
+        run: pnpm test
+
       - name: Build renderer & Electron bundles
         run: pnpm build
 
       - name: Verify Python Linux agent syntax
+        if: runner.os != 'Windows'
         run: python3 -m py_compile resources/agent/termind-agent.py

@@ -26,7 +26,12 @@
     "dev": "concurrently -k -n renderer,electron -c cyan,green \"pnpm dev:renderer\" \"pnpm dev:electron\"",
     "build": "vite build && node scripts/build-electron.mjs",
     "start": "pnpm build && node scripts/launch-electron.mjs",
-    "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json --noEmit"
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "test": "node scripts/run-tests.mjs",
+    "dist": "pnpm build && electron-builder --publish never",
+    "dist:win": "pnpm build && electron-builder --win --publish never",
+    "dist:mac": "pnpm build && electron-builder --mac --publish never",
+    "dist:linux": "pnpm build && electron-builder --linux --publish never"
   },
   "pnpm": {
     "onlyBuiltDependencies": [
@@ -71,6 +76,7 @@
     "concurrently": "^10.1.0",
     "cross-env": "^10.1.0",
     "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
     "typescript": "^7.1.2",
     "vite": "^8.4.6",

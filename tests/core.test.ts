@@ -1,0 +1,183 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  classifyAiTool,
+  classifyShellCommand,
+  requiresUserApproval,
+} from '../src/shared/safety';
+import {
+  buildEnvironmentInitScript,
+  eventToShortcutString,
+  parseEnvVarsText,
+} from '../src/shared/environments';
+import {
+  buildSecurityScoreAndFindings,
+  parseFilePermissions,
+  parseFirewall,
+  parseHardening,
+  parseListeningPorts,
+  parseSshConfigAudit,
+  parseTlsCerts,
+  parseUsersAudit,
+} from '../src/main/session/securityParsers';
+import { detectCwdFromTerminalChunk } from '../src/main/session/telemetryParsers';
+import { redactSecrets } from '../src/main/logging/AuditLogger';
+
+describe('AI Safety Classifier', () => {
+  it('flags destructive commands as critical', () => {
+    for (const cmd of [
+      'rm -rf /',
+      'rm -rf /etc/nginx',
+      'mkfs.ext4 /dev/sdb1',
+      'dd if=/dev/zero of=/dev/sda',
+      'reboot',
+      'ufw disable',
+    ]) {
+      const res = classifyShellCommand(cmd);
+      assert.equal(res.level, 'critical', `Expected critical for: ${cmd}`);
+      assert.equal(requiresUserApproval('autopilot', res.level), true);
+    }
+  });
+
+  it('allows read-only diagnostic pipelines automatically in hybrid mode', () => {
+    const res = classifyShellCommand('ps aux | grep nginx | head -n 10');
+    assert.equal(res.level, 'read');
+    assert.equal(requiresUserApproval('hybrid', res.level), false);
+    assert.equal(requiresUserApproval('strict', res.level), true);
+  });
+
+  it('requires approval for sudo and critical system file writes', () => {
+    assert.equal(classifyShellCommand('sudo systemctl restart nginx').level, 'moderate');
+    assert.equal(
+      classifyAiTool('write_file', { path: '/etc/ssh/sshd_config', use_sudo: true }).level,
+      'critical'
+    );
+    assert.equal(
+      classifyAiTool('write_file', { path: '/etc/nginx/sites-available/app.conf', use_sudo: true }).level,
+      'moderate'
+    );
+  });
+});
+
+describe('Connection Environments & Shortcuts', () => {
+  it('builds shell init script with workingDir, envVars, and startupScript', () => {
+    const script = buildEnvironmentInitScript({
+      id: 'env-1',
+      name: 'Python API',
+      workingDir: '/srv/my app',
+      envVars: { NODE_ENV: 'production', 'BAD-KEY': 'ignored' },
+      startupScript: '# activate venv\nsource .venv/bin/activate',
+    });
+    assert.ok(script?.includes("cd '/srv/my app'"));
+    assert.ok(script?.includes("export NODE_ENV='production'"));
+    assert.ok(!script?.includes('BAD-KEY'));
+    assert.ok(script?.includes('source .venv/bin/activate'));
+  });
+
+  it('parses KEY=VALUE lines cleanly', () => {
+    const parsed = parseEnvVarsText('FOO=bar\n# comment\nQUOTED="hello world"\n1BAD=no');
+    assert.deepEqual(parsed, { FOO: 'bar', QUOTED: 'hello world' });
+  });
+
+  it('normalizes keyboard shortcuts consistently', () => {
+    assert.equal(
+      eventToShortcutString({ ctrlKey: true, altKey: true, shiftKey: false, metaKey: false, key: '&', code: 'Digit1' }),
+      'Ctrl+Alt+1'
+    );
+    assert.equal(
+      eventToShortcutString({ ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, key: 'i', code: 'KeyI' }),
+      null
+    );
+  });
+});
+
+describe('Linux Security Audit Parsers', () => {
+  it('distinguishes exposed vs local-only listening ports', () => {
+    const ports = parseListeningPorts([
+      'Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process',
+      'tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=910,fd=3))',
+      'tcp LISTEN 0 128 127.0.0.1:6379 0.0.0.0:* users:(("redis-server",pid=1200,fd=6))',
+      'tcp LISTEN 0 128 0.0.0.0:3306 0.0.0.0:* users:(("mysqld",pid=1400,fd=12))',
+    ]);
+    assert.equal(ports.length, 3);
+    const redis = ports.find((p) => p.port === 6379);
+    const mysql = ports.find((p) => p.port === 3306);
+    assert.equal(redis?.exposed, false);
+    assert.equal(mysql?.exposed, true);
+  });
+
+  it('detects nftables firewall ruleset when UFW and firewalld are absent', () => {
+    const fw = parseFirewall(['__NO_UFW__'], ['__NO_FIREWALLD__'], [], [
+      'table inet filter {',
+      '  chain input {',
+      '    type filter hook input priority 0; policy drop;',
+      '    ct state established,related accept',
+      '  }',
+      '}',
+    ]);
+    assert.equal(fw.engine, 'nftables');
+    assert.equal(fw.active, true);
+  });
+
+  it('audits sshd_config, privileged UID 0 users, kernel sysctl, TLS, and file permissions', () => {
+    const ssh = parseSshConfigAudit(['PermitRootLogin yes', 'PasswordAuthentication no', 'PermitEmptyPasswords no']);
+    assert.equal(ssh.find((r) => r.directive === 'PermitRootLogin')?.status, 'crit');
+
+    const users = parseUsersAudit(['__UID0__:root,backdoor', '__SUDO__:admin', '__AUTHKEYS__:2']);
+    assert.deepEqual(users.uidZeroAccounts, ['root', 'backdoor']);
+
+    const hardening = parseHardening([
+      '__MAC__:apparmor:enabled',
+      '__REBOOT__:1',
+      '__AUTOUPDATES__:1',
+      '__SYSCTL__:net.ipv4.tcp_syncookies=1',
+      '__SYSCTL__:kernel.randomize_va_space=0',
+    ]);
+    assert.equal(hardening.macEngine, 'apparmor');
+    assert.equal(hardening.rebootRequired, true);
+    assert.equal(hardening.sysctl.find((s) => s.key === 'kernel.randomize_va_space')?.status, 'warn');
+
+    const soon = new Date(Date.now() + 5 * 86400000).toUTCString();
+    const certs = parseTlsCerts([`__CERT__:/etc/letsencrypt/live/app.test/fullchain.pem|app.test|${soon}`]);
+    assert.equal(certs[0]?.status, 'crit');
+
+    const perms = parseFilePermissions(['__PERM__:/etc/shadow|644|root:shadow']);
+    assert.equal(perms[0]?.status, 'crit');
+
+    const scored = buildSecurityScoreAndFindings({
+      timestamp: Date.now(),
+      durationMs: 120,
+      ports: [],
+      firewall: { engine: 'none', active: false, rules: [] },
+      sshConfig: ssh,
+      fail2ban: { installed: false, active: false, jails: [], totalCurrentlyBanned: 0 },
+      failedLoginsCount: 0,
+      topAttackers: [],
+      recentLogins: [],
+      recentAuthErrors: [],
+      updates: { manager: 'apt', totalUpgradable: 0, securityCount: 0, packages: [] },
+      usersAudit: users,
+      hardening,
+      tlsCerts: certs,
+      filePermissions: perms,
+    });
+    assert.ok(scored.score < 50);
+    assert.ok(scored.findings.some((f) => f.id === 'users-uid0'));
+    assert.ok(scored.findings.some((f) => f.id === 'tls-expiring'));
+    assert.ok(scored.findings.some((f) => f.id === 'file-perms'));
+  });
+});
+
+describe('Telemetry CWD Detection & Log Secret Redaction', () => {
+  it('extracts CWD from OSC 7 and shell prompts', () => {
+    assert.equal(detectCwdFromTerminalChunk('\x1b]7;file://srv/var/www/app\x07', 'root'), '/var/www/app');
+    assert.equal(detectCwdFromTerminalChunk('root@prod:/etc/nginx# ', 'root'), '/etc/nginx');
+  });
+
+  it('redacts API keys, Bearer tokens, and query keys from logs', () => {
+    const out = redactSecrets('Authorization: Bearer sk-1234567890abcdef and ?key=AIzaSySecret12345');
+    assert.ok(!out.includes('sk-1234567890abcdef'));
+    assert.ok(!out.includes('AIzaSySecret12345'));
+  });
+});

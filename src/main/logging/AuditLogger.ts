@@ -32,7 +32,7 @@ const RETENTION_DAYS = 14;
  * Redacts obvious credentials/keys (API keys, private keys) without ever
  * truncating error messages, stacks, or command outputs.
  */
-function redactSecrets(text: string): string {
+export function redactSecrets(text: string): string {
   return text
     .replace(/(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)[\s\S]*?(-----END [A-Z0-9 ]*PRIVATE KEY-----)/g, '$1\n[REDACTED_PRIVATE_KEY]\n$2')
     .replace(/([?&](?:key|api_key|apikey|token)=)[^&\s"',}]+/gi, '$1[REDACTED]')
