@@ -847,26 +847,6 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
             )}
           </div>
         )}
-
-        <div className="ai-mode-bar" role="group" aria-label="AI autonomy level">
-          {(
-            [
-              ['hybrid', t.ai.modeHybrid, t.ai.modeHybridTip],
-              ['strict', t.ai.modeStrict, t.ai.modeStrictTip],
-              ['autopilot', t.ai.modeAutopilot, t.ai.modeAutopilotTip],
-            ] as const
-          ).map(([mode, lbl, tip]) => (
-            <button
-              key={mode}
-              type="button"
-              className={`ai-mode-btn ${config.autonomyMode === mode ? `active ${mode}` : ''}`}
-              title={tip}
-              onClick={() => onChangeAutonomy(mode)}
-            >
-              {lbl}
-            </button>
-          ))}
-        </div>
       </div>
 
       <div ref={listRef} className="ai-messages">
@@ -1029,6 +1009,25 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
       </div>
 
       <div className="ai-composer">
+        <div className="ai-mode-bar" role="group" aria-label="AI autonomy level">
+          {(
+            [
+              ['hybrid', t.ai.modeHybrid, t.ai.modeHybridTip],
+              ['strict', t.ai.modeStrict, t.ai.modeStrictTip],
+              ['autopilot', t.ai.modeAutopilot, t.ai.modeAutopilotTip],
+            ] as const
+          ).map(([mode, lbl, tip]) => (
+            <button
+              key={mode}
+              type="button"
+              className={`ai-mode-btn ${config.autonomyMode === mode ? `active ${mode}` : ''}`}
+              title={tip}
+              onClick={() => onChangeAutonomy(mode)}
+            >
+              {lbl}
+            </button>
+          ))}
+        </div>
         <textarea
           className="ai-textarea"
           placeholder={fmt(t.ai.composerPlaceholder, { server: serverName })}

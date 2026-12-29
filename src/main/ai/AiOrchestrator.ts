@@ -12,6 +12,7 @@ import type {
   AiModelHistoryItem,
   AiRunEvent,
   AiToolCallRecord,
+  CommandRiskLevel,
 } from '../../shared/types';
 import type { StoredAiConversation, TermindStore } from '../storage/store';
 import type { SessionManager } from '../session/SessionManager';
@@ -55,6 +56,7 @@ interface ModelTurnResult {
 type InternalHistoryItem = AiModelHistoryItem;
 
 interface PendingApproval {
+  riskLevel: CommandRiskLevel;
   resolve: (decision: {
     approved: boolean;
     editedCommand?: string;
@@ -366,6 +368,20 @@ export class AiOrchestrator {
     }
   }
 
+  /**
+   * Dynamically applies updated AI settings (e.g. switching to Autopilot/Hybrid)
+   * to any in-flight run, immediately unblocking pending approvals that no longer
+   * require manual confirmation (critical actions ALWAYS stay gated).
+   */
+  public onConfigUpdated(newConfig: AiConfig): void {
+    for (const [key, pending] of this.pendingApprovals.entries()) {
+      if (!requiresUserApproval(newConfig.autonomyMode, pending.riskLevel)) {
+        this.pendingApprovals.delete(key);
+        pending.resolve({ approved: true });
+      }
+    }
+  }
+
   public abortRun(runId: string): void {
     const controller = this.activeRuns.get(runId);
     if (controller && !controller.signal.aborted) {
@@ -620,7 +636,7 @@ export class AiOrchestrator {
 
     const controller = new AbortController();
     this.activeRuns.set(runId, controller);
-    const maxSteps = maxStepsOverride ?? (config.maxSteps || 10);
+    let maxSteps = maxStepsOverride ?? (config.maxSteps || 10);
 
     const emitSnapshot = (persistDisk = false, type: AiRunEvent['type'] = 'message_update', toolCall?: AiToolCallRecord) => {
       const msgCopy: AiMessage = {
@@ -703,8 +719,13 @@ export class AiOrchestrator {
           finalizeAborted();
           return;
         }
-        setPhase('thinking', `${config.provider} · ${config.model}`, step + 1);
-        const turn = await this.callProvider(config, systemPrompt, mHistory, controller.signal);
+        // Re-read AI config dynamically on every step so model/provider/mode/maxSteps changes take effect immediately
+        const liveConfig = this.store.getAiConfigWithSecret();
+        if (maxStepsOverride === undefined) {
+          maxSteps = liveConfig.maxSteps || 10;
+        }
+        setPhase('thinking', `${liveConfig.provider} · ${liveConfig.model}`, step + 1);
+        const turn = await this.callProvider(liveConfig, systemPrompt, mHistory, controller.signal);
         if (controller.signal.aborted) {
           finalizeAborted();
           return;
@@ -768,8 +789,9 @@ export class AiOrchestrator {
             finalizeAborted();
             return;
           }
+          const currentAutonomy = this.store.getAiConfig().autonomyMode;
           const classification = classifyAiTool(call.name, call.args);
-          const needsApproval = requiresUserApproval(config.autonomyMode, classification.level);
+          const needsApproval = requiresUserApproval(currentAutonomy, classification.level);
 
           const record: AiToolCallRecord = {
             id: call.id,
@@ -825,7 +847,10 @@ export class AiOrchestrator {
               sudoPassword?: string;
               noTimeout?: boolean;
             }>((resolve) => {
-              this.pendingApprovals.set(`${runId}:${call.id}`, { resolve });
+              this.pendingApprovals.set(`${runId}:${call.id}`, {
+                riskLevel: classification.level,
+                resolve,
+              });
             });
 
             if (!decision.approved) {

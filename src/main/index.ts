@@ -553,6 +553,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('termind:ai:getConfig', () => store.getAiConfig());
   ipcMain.handle('termind:ai:saveConfig', (_e, payload: AiConfigSavePayload) => {
     const saved = store.saveAiConfig(payload);
+    aiOrchestrator.onConfigUpdated(saved);
     auditLogger.log({
       level: 'info',
       category: 'ai',
