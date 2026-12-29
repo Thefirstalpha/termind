@@ -446,13 +446,13 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
               </div>
             )}
             {showRawFw ? (
-              <pre className="log-pre" style={{ maxHeight: 160, background: '#05080d', borderRadius: 6 }}>
+              <pre className="log-pre" style={{ maxHeight: 160, background: 'var(--bg-terminal)', borderRadius: 6 }}>
                 {audit.firewall.rawOutput}
               </pre>
             ) : audit.firewall.rules.length > 0 ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                 {audit.firewall.rules.slice(0, 12).map((r, i) => (
-                  <div key={i} className="mono" style={{ fontSize: 11.5, color: '#cbd5e1' }}>
+                  <div key={i} className="mono" style={{ fontSize: 11.5, color: 'var(--text-primary)' }}>
                     {r}
                   </div>
                 ))}
@@ -546,7 +546,7 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
                   }}
                 >
                   <div>
-                    <span className="mono" style={{ fontWeight: 700, color: '#fecdd3' }}>
+                    <span className="mono" style={{ fontWeight: 700, color: 'var(--crit)' }}>
                       {a.ip}
                     </span>
                     {a.targetUsers.length > 0 && (
@@ -872,7 +872,7 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
           <pre
             className="log-pre"
             style={{
-              background: '#05080d',
+              background: 'var(--bg-terminal)',
               border: '1px solid var(--border)',
               borderRadius: 8,
               maxHeight: 190,

@@ -354,7 +354,7 @@ const ToolCallCard: React.FC<{
                     style={{
                       margin: 0,
                       padding: 7,
-                      background: '#070b11',
+                      background: 'var(--bg-terminal)',
                       borderRadius: 6,
                       maxHeight: 150,
                       overflow: 'auto',
@@ -370,7 +370,7 @@ const ToolCallCard: React.FC<{
                   style={{
                     margin: 0,
                     padding: 7,
-                    background: '#070b11',
+                    background: 'var(--bg-terminal)',
                     borderRadius: 6,
                     fontSize: 11,
                     overflowX: 'auto',
@@ -486,11 +486,11 @@ const ToolCallCard: React.FC<{
               style={{
                 margin: 0,
                 padding: '6px 8px',
-                background: '#0b1220',
+                background: 'var(--bg-terminal)',
                 border: '1px solid var(--border)',
                 borderRadius: 6,
                 fontSize: 11,
-                color: '#7dd3fc',
+                color: 'var(--accent)',
                 whiteSpace: 'pre-wrap',
                 wordBreak: 'break-word',
                 userSelect: 'text',
@@ -505,7 +505,7 @@ const ToolCallCard: React.FC<{
               className="mono"
               style={{
                 padding: '7px 9px',
-                background: '#070b11',
+                background: 'var(--bg-terminal)',
                 borderRadius: 6,
                 fontSize: 11,
                 color: 'var(--text-muted)',
@@ -526,12 +526,12 @@ const ToolCallCard: React.FC<{
               style={{
                 margin: 0,
                 padding: 7,
-                background: '#070b11',
+                background: 'var(--bg-terminal)',
                 borderRadius: 6,
                 maxHeight: 220,
                 overflow: 'auto',
                 fontSize: 11,
-                color: '#cbd5e1',
+                color: 'var(--text-primary)',
                 whiteSpace: 'pre-wrap',
                 wordBreak: 'break-word',
               }}
@@ -1066,7 +1066,7 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
               return (
                 <>
                   <Loader2 size={11} className="spin" color="var(--ai-accent)" />
-                  <span style={{ color: '#c7d2fe' }}>{t.ai.statusThinking}</span>
+                  <span style={{ color: 'var(--ai-accent)' }}>{t.ai.statusThinking}</span>
                 </>
               );
             })()}

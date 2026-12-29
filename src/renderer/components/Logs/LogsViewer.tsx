@@ -402,7 +402,7 @@ export const LogsViewer: React.FC<LogsViewerProps> = ({
                             className="trunc"
                             style={{
                               fontWeight: entry.level === 'error' ? 600 : 500,
-                              color: entry.level === 'error' ? '#fecdd3' : 'var(--text-primary)',
+                              color: entry.level === 'error' ? 'var(--crit)' : 'var(--text-primary)',
                             }}
                           >
                             {entry.title}
@@ -532,7 +532,7 @@ export const LogsViewer: React.FC<LogsViewerProps> = ({
                     <pre
                       className="log-pre"
                       style={{
-                        background: '#05080d',
+                        background: 'var(--bg-terminal)',
                         border: '1px solid var(--border-accent)',
                         borderRadius: 8,
                         color: '#67e8f9',
@@ -572,7 +572,7 @@ export const LogsViewer: React.FC<LogsViewerProps> = ({
                             background: 'rgba(251, 113, 133, 0.06)',
                             border: '1px solid rgba(251, 113, 133, 0.35)',
                             borderRadius: 8,
-                            color: '#fecdd3',
+                            color: 'var(--crit)',
                             maxHeight: 280,
                           }}
                         >
@@ -613,7 +613,7 @@ export const LogsViewer: React.FC<LogsViewerProps> = ({
                             background: 'rgba(251, 113, 133, 0.07)',
                             border: '1px solid rgba(251, 113, 133, 0.35)',
                             borderRadius: 8,
-                            color: '#fecdd3',
+                            color: 'var(--crit)',
                             maxHeight: 320,
                           }}
                         >
@@ -630,7 +630,7 @@ export const LogsViewer: React.FC<LogsViewerProps> = ({
                         <pre
                           className="log-pre"
                           style={{
-                            background: '#05080d',
+                            background: 'var(--bg-terminal)',
                             border: '1px solid var(--border)',
                             borderRadius: 8,
                             color: '#94a3b8',

@@ -203,7 +203,7 @@ export const AgentModal: React.FC<AgentModalProps> = ({
                   margin: 0,
                   padding: 10,
                   borderRadius: 8,
-                  background: '#070b11',
+                  background: 'var(--bg-terminal)',
                   border: '1px solid var(--border)',
                   fontSize: 11.5,
                   whiteSpace: 'pre-wrap',

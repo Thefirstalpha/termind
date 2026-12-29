@@ -184,8 +184,8 @@ export const ServerSidebar: React.FC<ServerSidebarProps> = ({
                 type="button"
                 className="btn btn-sm"
                 style={{
-                  borderColor: 'rgba(251, 191, 36, 0.45)',
-                  color: '#fde68a',
+                  borderColor: 'var(--warn)',
+                  color: 'var(--warn)',
                 }}
                 onClick={onExitDemo}
                 title={t.titlebar.exitDemoTitle}

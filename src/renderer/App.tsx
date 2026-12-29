@@ -1204,9 +1204,9 @@ export const App: React.FC = () => {
               type="button"
               className="tb-pill"
               style={{
-                borderColor: 'rgba(251, 191, 36, 0.5)',
+                borderColor: 'var(--warn)',
                 background: 'var(--warn-dim)',
-                color: '#fde68a',
+                color: 'var(--warn)',
               }}
               onClick={() => void handleExitDemo()}
               title={t.titlebar.exitDemoTitle}
@@ -1263,7 +1263,7 @@ export const App: React.FC = () => {
             className={`tb-pill ${logsOpen ? 'agent-active' : ''}`}
             style={
               unreadErrors > 0 && !logsOpen
-                ? { borderColor: 'rgba(251, 113, 133, 0.55)', background: 'var(--crit-dim)', color: '#fecdd3' }
+                ? { borderColor: 'var(--crit)', background: 'var(--crit-dim)', color: 'var(--crit)' }
                 : undefined
             }
             onClick={() => {
