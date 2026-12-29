@@ -75,6 +75,8 @@ export class SshSessionDriver implements ServerSessionDriver {
   private deltaState: TelemetryDeltaState | null = null;
   private connected = false;
   private agentVersion: string | undefined;
+  private agentUseExecFallback = false;
+  private lastAgentError: string | undefined;
   private lastTelemetryErrorAt = 0;
 
   constructor(
@@ -978,8 +980,8 @@ export class SshSessionDriver implements ServerSessionDriver {
     return audit;
   }
 
-  // --- Dual Telemetry Engine (Agentless SSH <-> Termind Agent via SSH tunnel) ---
-  private async agentHttpGet<T>(httpPath: string, timeoutMs = 2500): Promise<T> {
+  // --- Dual Telemetry Engine (Agentless SSH <-> Termind Agent via SSH tunnel or loopback exec fallback) ---
+  private async agentHttpGetViaTunnel<T>(httpPath: string, timeoutMs = 2500): Promise<T> {
     if (!this.connected) throw new Error('Not connected');
     return new Promise<T>((resolve, reject) => {
       let settled = false;
@@ -1034,16 +1036,57 @@ export class SshSessionDriver implements ServerSessionDriver {
     });
   }
 
-  private async probeAgentHealth(): Promise<{ running: boolean; version?: string }> {
+  private async agentHttpGetViaExec<T>(httpPath: string, timeoutMs = 2500): Promise<T> {
+    const url = `http://127.0.0.1:${AGENT_PORT}${httpPath}`;
+    const cmd = `curl -sf --max-time 2 "${url}" 2>/dev/null || python3 -c "import urllib.request; print(urllib.request.urlopen('${url}', timeout=2).read().decode())"`;
+    const res = await this.execCommand(cmd, timeoutMs, { silent: true });
+    if (res.exitCode !== 0 || !res.stdout.trim()) {
+      throw new Error(res.stderr.trim() || `Agent HTTP exec fallback failed (exit ${res.exitCode})`);
+    }
+    return JSON.parse(res.stdout.trim()) as T;
+  }
+
+  private async agentHttpGet<T>(httpPath: string, timeoutMs = 2500): Promise<T> {
+    if (this.agentUseExecFallback) {
+      return this.agentHttpGetViaExec<T>(httpPath, timeoutMs);
+    }
     try {
-      const res = await this.agentHttpGet<{ ok: boolean; version?: string }>('/health', 1800);
+      return await this.agentHttpGetViaTunnel<T>(httpPath, timeoutMs);
+    } catch (tunnelErr) {
+      const msg = tunnelErr instanceof Error ? tunnelErr.message : String(tunnelErr);
+      // If AllowTcpForwarding is disabled in sshd_config (common on hardened servers), fall back to loopback exec!
+      try {
+        const res = await this.agentHttpGetViaExec<T>(httpPath, timeoutMs);
+        this.agentUseExecFallback = true;
+        this.logger.log({
+          level: 'info',
+          category: 'telemetry',
+          source: 'system',
+          sessionId: this.sessionId,
+          serverName: this.profile.name,
+          host: this.profile.host,
+          title: 'Agent détecté via repli loopback SSH (AllowTcpForwarding désactivé)',
+          message: `Le tunnel forwardOut a échoué (${msg}), bascule transparente sur interrogation locale 127.0.0.1:${AGENT_PORT}.`,
+        });
+        return res;
+      } catch (execErr) {
+        this.lastAgentError = `${msg} | loopback: ${execErr instanceof Error ? execErr.message : String(execErr)}`;
+        throw tunnelErr;
+      }
+    }
+  }
+
+  private async probeAgentHealth(): Promise<{ running: boolean; version?: string; error?: string }> {
+    try {
+      const res = await this.agentHttpGet<{ ok: boolean; version?: string }>('/health', 2000);
       if (res?.ok) {
         this.agentVersion = res.version;
+        this.lastAgentError = undefined;
         return { running: true, version: res.version };
       }
       return { running: false };
-    } catch {
-      return { running: false };
+    } catch (err) {
+      return { running: false, error: this.lastAgentError || (err instanceof Error ? err.message : String(err)) };
     }
   }
 
@@ -1148,8 +1191,10 @@ export class SshSessionDriver implements ServerSessionDriver {
       preferredMode: this.preferredMode,
       port: AGENT_PORT,
       details: health.running
-        ? `Tunnel SSH actif vers 127.0.0.1:${AGENT_PORT} (échantillonnage 500ms)`
-        : 'Collecte sans agent par sondes /proc SSH (2s)',
+        ? this.agentUseExecFallback
+          ? `Agent actif sur 127.0.0.1:${AGENT_PORT} (mode loopback SSH, AllowTcpForwarding désactivé)`
+          : `Tunnel SSH actif vers 127.0.0.1:${AGENT_PORT} (échantillonnage 500ms)`
+        : 'Collecte sans agent par sondes /proc SSH (3,5s)',
     };
   }
 
@@ -1204,7 +1249,7 @@ RestartSec=3
 [Install]
 WantedBy=default.target
 EOF
-systemctl --user daemon-reload && systemctl --user enable --now termind-agent.service
+systemctl --user daemon-reload && systemctl --user enable termind-agent.service && systemctl --user restart termind-agent.service
 `);
 
       if (unitInstall.exitCode === 0) {
@@ -1216,20 +1261,31 @@ systemctl --user daemon-reload && systemctl --user enable --now termind-agent.se
         );
       }
 
-      // Wait briefly and verify /health via SSH tunnel
-      await new Promise((r) => setTimeout(r, 900));
-      const health = await this.probeAgentHealth();
+      // Retry /health up to 4 times (2.8s total) to let systemd + Python start cleanly
+      this.agentUseExecFallback = false;
+      let health: { running: boolean; version?: string; error?: string } = { running: false };
+      for (let attempt = 0; attempt < 4; attempt++) {
+        await new Promise((r) => setTimeout(r, 700));
+        health = await this.probeAgentHealth();
+        if (health.running) break;
+      }
+
       if (health.running) {
         this.preferredMode = 'agent';
         this.setActiveMode('agent');
         this.startTelemetryLoop();
-        logs.push(`Agent opérationnel (v${health.version}) — bascule automatique en mode haute précision !`);
+        logs.push(
+          `Agent opérationnel (v${health.version})${this.agentUseExecFallback ? ' via repli loopback SSH' : ' via tunnel SSH'} — bascule automatique en mode haute précision !`
+        );
         return { ok: true, log: logs.join('\n'), status: await this.getAgentStatus() };
       }
 
-      const tailLog = await this.execCommand(`tail -n 20 "${remoteDir}/agent.log" 2>/dev/null || true`);
-      logs.push('L’agent ne répond pas encore sur 127.0.0.1:47291.');
-      if (tailLog.stdout.trim()) logs.push(tailLog.stdout.trim());
+      const diag = await this.execCommand(
+        `(journalctl --user -u termind-agent.service -n 15 --no-pager 2>/dev/null || tail -n 20 "${remoteDir}/agent.log" 2>/dev/null || true)`
+      );
+      logs.push('L’agent ne répond pas sur 127.0.0.1:47291.');
+      if (health.error) logs.push(`Détail sonde : ${health.error}`);
+      if (diag.stdout.trim()) logs.push(`Journaux agent :\n${diag.stdout.trim()}`);
       return { ok: false, log: logs.join('\n'), status: await this.getAgentStatus() };
     } catch (err) {
       logs.push(`Erreur : ${err instanceof Error ? err.message : String(err)}`);
