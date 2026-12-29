@@ -1357,7 +1357,7 @@ table.data-table tbody tr.selected {
   width: 44%;
   min-width: 340px;
   border-left: 1px solid var(--border-strong);
-  background: #070b11;
+  background: var(--bg-surface);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -1381,7 +1381,7 @@ table.data-table tbody tr.selected {
   font-family: var(--font-mono);
   font-size: 11.5px;
   line-height: 1.55;
-  color: #cbd5e1;
+  color: var(--text-primary);
   white-space: pre-wrap;
   word-break: break-word;
 }

@@ -535,7 +535,7 @@ export const LogsViewer: React.FC<LogsViewerProps> = ({
                         background: 'var(--bg-terminal)',
                         border: '1px solid var(--border-accent)',
                         borderRadius: 8,
-                        color: '#67e8f9',
+                        color: 'var(--accent)',
                         padding: 10,
                       }}
                     >
@@ -633,7 +633,7 @@ export const LogsViewer: React.FC<LogsViewerProps> = ({
                             background: 'var(--bg-terminal)',
                             border: '1px solid var(--border)',
                             borderRadius: 8,
-                            color: '#94a3b8',
+                            color: 'var(--text-secondary)',
                             maxHeight: 260,
                           }}
                         >
