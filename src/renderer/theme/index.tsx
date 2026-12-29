@@ -1,13 +1,15 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ITheme } from '@xterm/xterm';
 
-export type ThemeId = 'midnight' | 'emerald' | 'amber' | 'violet' | 'nord';
+export type ThemeId = 'midnight' | 'emerald' | 'amber' | 'violet' | 'nord' | 'daylight' | 'sand';
 
 export interface ThemeDefinition {
   id: ThemeId;
   name: string;
+  mode: 'dark' | 'light';
   swatchBg: string;
   swatchSurface: string;
+  swatchText: string;
   swatchAccent: string;
   swatchSecondary: string;
   terminalTheme: ITheme;
@@ -17,8 +19,10 @@ export const THEMES: ThemeDefinition[] = [
   {
     id: 'midnight',
     name: 'Midnight Cyan',
+    mode: 'dark',
     swatchBg: '#080c12',
     swatchSurface: '#121a27',
+    swatchText: '#f8fafc',
     swatchAccent: '#22d3ee',
     swatchSecondary: '#818cf8',
     terminalTheme: {
@@ -48,8 +52,10 @@ export const THEMES: ThemeDefinition[] = [
   {
     id: 'emerald',
     name: 'Emerald Ops',
+    mode: 'dark',
     swatchBg: '#070d0b',
     swatchSurface: '#101d18',
+    swatchText: '#f4fbf7',
     swatchAccent: '#10b981',
     swatchSecondary: '#2dd4bf',
     terminalTheme: {
@@ -79,8 +85,10 @@ export const THEMES: ThemeDefinition[] = [
   {
     id: 'amber',
     name: 'Solar Amber',
+    mode: 'dark',
     swatchBg: '#0f0c08',
     swatchSurface: '#1c1710',
+    swatchText: '#fffbf5',
     swatchAccent: '#f59e0b',
     swatchSecondary: '#fb923c',
     terminalTheme: {
@@ -110,8 +118,10 @@ export const THEMES: ThemeDefinition[] = [
   {
     id: 'violet',
     name: 'Nebula Violet',
+    mode: 'dark',
     swatchBg: '#0b0914',
     swatchSurface: '#161228',
+    swatchText: '#faf5ff',
     swatchAccent: '#a855f7',
     swatchSecondary: '#38bdf8',
     terminalTheme: {
@@ -141,8 +151,10 @@ export const THEMES: ThemeDefinition[] = [
   {
     id: 'nord',
     name: 'Nord Frost',
+    mode: 'dark',
     swatchBg: '#1c212b',
     swatchSurface: '#262d3b',
+    swatchText: '#eceff4',
     swatchAccent: '#88c0d0',
     swatchSecondary: '#81a1c1',
     terminalTheme: {
@@ -167,6 +179,72 @@ export const THEMES: ThemeDefinition[] = [
       brightMagenta: '#b48ead',
       brightCyan: '#8fbcbb',
       brightWhite: '#eceff4',
+    },
+  },
+  {
+    id: 'daylight',
+    name: 'Daylight',
+    mode: 'light',
+    swatchBg: '#f4f7fb',
+    swatchSurface: '#ffffff',
+    swatchText: '#0f172a',
+    swatchAccent: '#0284c7',
+    swatchSecondary: '#4f46e5',
+    terminalTheme: {
+      background: '#f8fafc',
+      foreground: '#0f172a',
+      cursor: '#0284c7',
+      cursorAccent: '#f8fafc',
+      selectionBackground: 'rgba(2, 132, 199, 0.22)',
+      black: '#0f172a',
+      red: '#dc2626',
+      green: '#059669',
+      yellow: '#b45309',
+      blue: '#2563eb',
+      magenta: '#7c3aed',
+      cyan: '#0891b2',
+      white: '#cbd5e1',
+      brightBlack: '#64748b',
+      brightRed: '#ef4444',
+      brightGreen: '#10b981',
+      brightYellow: '#d97706',
+      brightBlue: '#3b82f6',
+      brightMagenta: '#8b5cf6',
+      brightCyan: '#06b6d4',
+      brightWhite: '#ffffff',
+    },
+  },
+  {
+    id: 'sand',
+    name: 'Warm Paper',
+    mode: 'light',
+    swatchBg: '#f8f4ec',
+    swatchSurface: '#fffdf8',
+    swatchText: '#292118',
+    swatchAccent: '#c2410c',
+    swatchSecondary: '#7c3aed',
+    terminalTheme: {
+      background: '#fbf8f2',
+      foreground: '#292118',
+      cursor: '#c2410c',
+      cursorAccent: '#fbf8f2',
+      selectionBackground: 'rgba(194, 65, 12, 0.2)',
+      black: '#292118',
+      red: '#b91c1c',
+      green: '#15803d',
+      yellow: '#a16207',
+      blue: '#1d4ed8',
+      magenta: '#7e22ce',
+      cyan: '#0f766e',
+      white: '#e7dfd3',
+      brightBlack: '#786b5c',
+      brightRed: '#dc2626',
+      brightGreen: '#16a34a',
+      brightYellow: '#ca8a04',
+      brightBlue: '#2563eb',
+      brightMagenta: '#9333ea',
+      brightCyan: '#0d9488',
+      brightWhite: '#ffffff',
     },
   },
 ];

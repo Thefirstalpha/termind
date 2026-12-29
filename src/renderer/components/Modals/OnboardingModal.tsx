@@ -42,8 +42,8 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   return (
     <dialog
       ref={dialogRef}
-      className="modal-dialog"
-      style={{ width: 'min(580px, 94vw)' }}
+      className="termind-dialog onboarding-dialog"
+      style={{ width: 'min(600px, 94vw)' }}
       aria-labelledby={titleId}
       onCancel={(e) => {
         e.preventDefault();
@@ -147,9 +147,9 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                     gap: 8,
                     padding: '9px 10px',
                     borderRadius: 9,
-                    border: `1.5px solid ${active ? th.swatchAccent : 'var(--border)'}`,
+                    border: `1.5px solid ${active ? th.swatchAccent : th.mode === 'light' ? 'rgba(15, 23, 42, 0.16)' : 'var(--border)'}`,
                     background: th.swatchBg,
-                    color: '#f8fafc',
+                    color: th.swatchText,
                     cursor: 'pointer',
                     textAlign: 'left',
                     transition: 'border-color 120ms ease, transform 120ms ease',
