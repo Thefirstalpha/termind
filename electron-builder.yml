@@ -13,6 +13,8 @@ files:
   - package.json
 
 asar: true
+npmRebuild: false
+nodeGypRebuild: false
 
 win:
   icon: resources/icons/icon.ico
