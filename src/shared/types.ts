@@ -22,6 +22,7 @@ export interface ServerProfile {
   username: string;
   authType: AuthType;
   privateKeyPath?: string;
+  proxyJump?: string;
   group: string;
   color: string;
   telemetryMode: TelemetryPreference;
@@ -46,6 +47,7 @@ export interface ServerProfileSavePayload {
   password?: string;
   privateKeyPath?: string;
   passphrase?: string;
+  proxyJump?: string;
   group: string;
   color: string;
   telemetryMode: TelemetryPreference;

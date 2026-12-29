@@ -303,6 +303,7 @@ export class TermindStore {
         username: h.user,
         authType: inferredAuth,
         privateKeyPath: inferredAuth === 'privateKey' ? effectiveKey : overlay?.privateKeyPath,
+        proxyJump: h.proxyJump?.trim() || overlay?.proxyJump,
         group: h.customGroup || overlay?.group || '~/.ssh/config',
         color: h.customColor || overlay?.color || '#38bdf8',
         telemetryMode: overlay?.telemetryMode || 'auto',
@@ -372,6 +373,7 @@ export class TermindStore {
         port: Number(payload.port) || 22,
         identityFile:
           payload.authType === 'privateKey' ? payload.privateKeyPath?.trim() : undefined,
+        proxyJump: payload.proxyJump?.trim() || undefined,
       });
 
       const id = `ssh-config:${alias}`;
@@ -447,6 +449,7 @@ export class TermindStore {
       username: payload.username.trim() || 'root',
       authType: payload.authType,
       privateKeyPath: payload.privateKeyPath?.trim() || undefined,
+      proxyJump: payload.proxyJump?.trim() || undefined,
       group: payload.group.trim() || 'Serveurs',
       color: payload.color || '#38bdf8',
       telemetryMode: payload.telemetryMode || 'auto',

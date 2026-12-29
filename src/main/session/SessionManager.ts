@@ -7,6 +7,7 @@ import type {
   SystemMetricsSnapshot,
 } from '../../shared/types';
 import { buildEnvironmentInitScript } from '../../shared/environments';
+import { readSshConfigState, resolveProxyJumpChain } from '../storage/sshConfig';
 import type { TermindStore } from '../storage/store';
 import { AuditLogger, extractErrorDetail } from '../logging/AuditLogger';
 import type { ServerSessionDriver } from './types';
@@ -119,6 +120,19 @@ export class SessionManager {
       },
     };
 
+    const jumpChain =
+      !profile.isDemo && profile.proxyJump
+        ? resolveProxyJumpChain(
+            profile.proxyJump,
+            profile.username,
+            readSshConfigState().hosts,
+            this.store
+              .listProfiles()
+              .map((p) => this.store.getProfileWithSecrets(p.id))
+              .filter((p): p is NonNullable<typeof p> => p !== null)
+          )
+        : [];
+
     const driver: ServerSessionDriver = profile.isDemo
       ? new DemoSessionDriver(sessionId, profile.name, profile.username, callbacks, this.logger)
       : new SshSessionDriver(
@@ -126,7 +140,8 @@ export class SessionManager {
           profile,
           callbacks,
           resolveAgentScriptPath(this.appPath),
-          this.logger
+          this.logger,
+          jumpChain
         );
 
     this.sessions.set(sessionId, { info, driver });

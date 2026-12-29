@@ -17,7 +17,7 @@ import type {
   TelemetryPreference,
 } from '../../shared/types';
 import { AuditLogger, extractErrorDetail } from '../logging/AuditLogger';
-import { expandTildePath, findDefaultSshKeyPaths } from '../storage/sshConfig';
+import { expandTildePath, findDefaultSshKeyPaths, type JumpHopConfig } from '../storage/sshConfig';
 import type { DriverCallbacks, ExecAuditOptions, ServerSessionDriver } from './types';
 
 async function isSshAgentAvailable(agentPath?: string): Promise<boolean> {
@@ -63,6 +63,7 @@ export class SshSessionDriver implements ServerSessionDriver {
   public lastSnapshot: SystemMetricsSnapshot | null = null;
 
   private client = new Client();
+  private jumpClients: Client[] = [];
   private sftp: SFTPWrapper | null = null;
   private terminals = new Map<string, ClientChannel>();
   private terminalLineBuffers = new Map<string, string>();
@@ -81,17 +82,28 @@ export class SshSessionDriver implements ServerSessionDriver {
     private profile: ServerProfile & { password?: string; passphrase?: string },
     private callbacks: DriverCallbacks,
     private agentScriptPath: string,
-    private logger: AuditLogger
+    private logger: AuditLogger,
+    private jumpChain: JumpHopConfig[] = []
   ) {
     this.sessionId = sessionId;
     this.preferredMode = profile.telemetryMode || 'auto';
   }
 
-  public async connect(): Promise<void> {
+  private async buildConnectConfig(
+    target: {
+      host: string;
+      port: number;
+      username: string;
+      authType: 'password' | 'privateKey' | 'agent';
+      privateKeyPath?: string;
+      password?: string;
+      passphrase?: string;
+    },
+    sock?: ClientChannel
+  ): Promise<ConnectConfig> {
     const config: ConnectConfig = {
-      host: this.profile.host,
-      port: this.profile.port || 22,
-      username: this.profile.username,
+      ...(sock ? { sock } : { host: target.host, port: target.port || 22 }),
+      username: target.username,
       readyTimeout: 15000,
       keepaliveInterval: 15000,
       keepaliveCountMax: 4,
@@ -102,11 +114,11 @@ export class SshSessionDriver implements ServerSessionDriver {
         ? '\\\\.\\pipe\\openssh-ssh-agent'
         : process.env.SSH_AUTH_SOCK;
 
-    if (this.profile.authType === 'password') {
-      config.password = this.profile.password || '';
-    } else if (this.profile.authType === 'privateKey') {
-      const resolvedKeyPath = this.profile.privateKeyPath
-        ? expandTildePath(this.profile.privateKeyPath)
+    if (target.authType === 'password') {
+      config.password = target.password || '';
+    } else if (target.authType === 'privateKey') {
+      const resolvedKeyPath = target.privateKeyPath
+        ? expandTildePath(target.privateKeyPath)
         : findDefaultSshKeyPaths()[0];
       if (!resolvedKeyPath) {
         throw new Error(
@@ -117,23 +129,22 @@ export class SshSessionDriver implements ServerSessionDriver {
         throw new Error(`Fichier de clé privée introuvable : ${resolvedKeyPath}`);
       }
       config.privateKey = fs.readFileSync(resolvedKeyPath);
-      if (this.profile.passphrase) {
-        config.passphrase = this.profile.passphrase;
+      if (target.passphrase) {
+        config.passphrase = target.passphrase;
       }
       if (await isSshAgentAvailable(agentPipe)) {
         config.agent = agentPipe;
       }
-    } else if (this.profile.authType === 'agent') {
+    } else if (target.authType === 'agent') {
       const agentOk = await isSshAgentAvailable(agentPipe);
       if (agentOk && agentPipe) {
         config.agent = agentPipe;
       } else {
-        // OpenSSH Agent not running (common on Windows) -> gracefully fall back to default ~/.ssh/id_* keys
         const fallbackKey = findDefaultSshKeyPaths()[0];
         if (fallbackKey) {
           config.privateKey = fs.readFileSync(fallbackKey);
-          if (this.profile.passphrase) {
-            config.passphrase = this.profile.passphrase;
+          if (target.passphrase) {
+            config.passphrase = target.passphrase;
           }
           this.logger.log({
             level: 'info',
@@ -141,25 +152,27 @@ export class SshSessionDriver implements ServerSessionDriver {
             source: 'system',
             sessionId: this.sessionId,
             serverName: this.profile.name,
-            host: this.profile.host,
+            host: target.host,
             title: 'Agent OpenSSH inactif — repli sur clé par défaut',
             message: `Le service ssh-agent n’est pas actif ; utilisation automatique de la clé ${fallbackKey}.`,
           });
         } else {
           throw new Error(
-            'Agent OpenSSH inactif sur cette machine et aucune clé par défaut (~/.ssh/id_ed25519 ou id_rsa) trouvée. Modifiez le profil pour choisir une clé privée ou un mot de passe (ou démarrez le service Windows "OpenSSH Authentication Agent").'
+            'Agent OpenSSH inactif sur cette machine et aucune clé par défaut (~/.ssh/id_ed25519 ou id_rsa) trouvée. Modifiez le profil pour choisir une clé privée ou un mot de passe.'
           );
         }
       }
     }
 
-    await new Promise<void>((resolve, reject) => {
+    return config;
+  }
+
+  private connectClient(client: Client, config: ConnectConfig, label: string): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
       const onReady = () => {
         cleanup();
-        this.connected = true;
-        // Disable Nagle's algorithm so single SSH keystrokes are sent immediately without 40-200ms TCP coalescing
         try {
-          const sock = (this.client as unknown as { _sock?: net.Socket })._sock;
+          const sock = (client as unknown as { _sock?: net.Socket })._sock;
           sock?.setNoDelay?.(true);
         } catch {
           // ignore
@@ -171,7 +184,7 @@ export class SshSessionDriver implements ServerSessionDriver {
         if (/Encrypted private key detected/i.test(err.message)) {
           reject(
             new Error(
-              'Clé privée SSH protégée par passphrase. Ouvrez les paramètres de ce serveur (icône crayon) pour renseigner la passphrase (ou démarrez ssh-agent).'
+              `Clé privée SSH protégée par passphrase (${label}). Ouvrez les paramètres du serveur pour renseigner la passphrase (ou démarrez ssh-agent).`
             )
           );
         } else {
@@ -179,18 +192,88 @@ export class SshSessionDriver implements ServerSessionDriver {
         }
       };
       const cleanup = () => {
-        this.client.off('ready', onReady);
-        this.client.off('error', onError);
+        client.off('ready', onReady);
+        client.off('error', onError);
       };
-      this.client.once('ready', onReady);
-      this.client.once('error', onError);
-      this.client.connect(config);
+      client.once('ready', onReady);
+      client.once('error', onError);
+      client.connect(config);
     });
+  }
+
+  private closeJumpClients(): void {
+    for (let i = this.jumpClients.length - 1; i >= 0; i--) {
+      try {
+        this.jumpClients[i].end();
+      } catch {
+        // ignore
+      }
+    }
+    this.jumpClients = [];
+  }
+
+  public async connect(): Promise<void> {
+    let tunneledSock: ClientChannel | undefined;
+
+    if (this.jumpChain.length > 0) {
+      const chainSummary = [...this.jumpChain.map((h) => `${h.username}@${h.host}:${h.port}`), `${this.profile.username}@${this.profile.host}:${this.profile.port}`].join(' → ');
+      this.logger.log({
+        level: 'info',
+        category: 'ssh',
+        source: 'system',
+        sessionId: this.sessionId,
+        serverName: this.profile.name,
+        host: this.profile.host,
+        title: `Tunnel ProxyJump (${this.jumpChain.length} saut${this.jumpChain.length > 1 ? 's' : ''})`,
+        message: `Chaîne SSH : ${chainSummary}`,
+      });
+
+      try {
+        for (let i = 0; i < this.jumpChain.length; i++) {
+          const hop = this.jumpChain[i];
+          const next = this.jumpChain[i + 1];
+          const nextHost = next ? next.host : this.profile.host;
+          const nextPort = next ? next.port : this.profile.port || 22;
+
+          const hopClient = new Client();
+          const hopConfig = await this.buildConnectConfig(hop, tunneledSock);
+          await this.connectClient(hopClient, hopConfig, `JumpHost ${hop.label}`);
+          this.jumpClients.push(hopClient);
+
+          tunneledSock = await new Promise<ClientChannel>((resolve, reject) => {
+            hopClient.forwardOut('127.0.0.1', 0, nextHost, nextPort, (err, stream) => {
+              if (err) {
+                reject(
+                  new Error(
+                    `Échec forwardOut depuis JumpHost "${hop.label}" vers ${nextHost}:${nextPort} : ${err.message}`
+                  )
+                );
+              } else {
+                resolve(stream);
+              }
+            });
+          });
+        }
+      } catch (err) {
+        this.closeJumpClients();
+        throw err;
+      }
+    }
+
+    try {
+      const config = await this.buildConnectConfig(this.profile, tunneledSock);
+      await this.connectClient(this.client, config, this.profile.name);
+      this.connected = true;
+    } catch (err) {
+      this.closeJumpClients();
+      throw err;
+    }
 
     this.client.on('close', () => {
       if (this.connected) {
         this.connected = false;
         this.stopTelemetryLoop();
+        this.closeJumpClients();
         this.callbacks.onStatusChange('disconnected');
       }
     });
@@ -232,6 +315,7 @@ export class SshSessionDriver implements ServerSessionDriver {
     } catch {
       // ignore
     }
+    this.closeJumpClients();
   }
 
   // --- Terminals ---

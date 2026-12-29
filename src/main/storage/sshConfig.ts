@@ -1,7 +1,18 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { SshConfigFileState, SshConfigHostEntry } from '../../shared/types';
+import type { AuthType, ServerProfile, SshConfigFileState, SshConfigHostEntry } from '../../shared/types';
+
+export interface JumpHopConfig {
+  label: string;
+  host: string;
+  port: number;
+  username: string;
+  authType: AuthType;
+  privateKeyPath?: string;
+  password?: string;
+  passphrase?: string;
+}
 
 export interface SshConfigUpsertInput {
   alias: string;
@@ -13,6 +24,7 @@ export interface SshConfigUpsertInput {
   user?: string;
   port?: number;
   identityFile?: string;
+  proxyJump?: string;
 }
 
 interface ParsedBlock {
@@ -341,13 +353,16 @@ function buildHostBlockLines(input: SshConfigUpsertInput, preservedExtraLines: s
   if (input.identityFile?.trim()) {
     out.push(`    IdentityFile ${formatIdentityForConfig(input.identityFile)}`);
   }
+  if (input.proxyJump?.trim()) {
+    out.push(`    ProxyJump ${input.proxyJump.trim()}`);
+  }
   for (const extra of preservedExtraLines) {
     out.push(extra);
   }
   return out;
 }
 
-const MANAGED_DIRECTIVES = new Set(['hostname', 'user', 'port', 'identityfile']);
+const MANAGED_DIRECTIVES = new Set(['hostname', 'user', 'port', 'identityfile', 'proxyjump']);
 
 /**
  * Surgically inserts or updates a single Host block inside ~/.ssh/config
@@ -457,4 +472,126 @@ export function writeRawSshConfig(
 ): SshConfigFileState {
   writeConfigWithBackup(configPath, content);
   return readSshConfigState(configPath);
+}
+
+/**
+ * Parses a single ProxyJump token like:
+ * - "bastion"
+ * - "admin@bastion"
+ * - "admin@10.0.0.5:2222"
+ * - "[2001:db8::1]:2222"
+ */
+export function parseProxyJumpToken(token: string): {
+  user?: string;
+  hostOrAlias: string;
+  port?: number;
+} {
+  let rest = token.trim().replace(/^["']|["']$/g, '');
+  let user: string | undefined;
+  const atIdx = rest.indexOf('@');
+  if (atIdx > 0) {
+    user = rest.slice(0, atIdx);
+    rest = rest.slice(atIdx + 1);
+  }
+
+  let hostOrAlias = rest;
+  let port: number | undefined;
+  if (rest.startsWith('[')) {
+    const close = rest.indexOf(']');
+    if (close > 0) {
+      hostOrAlias = rest.slice(1, close);
+      const after = rest.slice(close + 1);
+      if (after.startsWith(':')) {
+        const p = Number.parseInt(after.slice(1), 10);
+        if (p > 0 && p <= 65535) port = p;
+      }
+    }
+  } else {
+    const lastColon = rest.lastIndexOf(':');
+    if (lastColon > 0 && rest.indexOf(':') === lastColon) {
+      const p = Number.parseInt(rest.slice(lastColon + 1), 10);
+      if (p > 0 && p <= 65535) {
+        hostOrAlias = rest.slice(0, lastColon);
+        port = p;
+      }
+    }
+  }
+
+  return { user, hostOrAlias, port };
+}
+
+/**
+ * Resolves a ProxyJump directive (comma-separated hops, with recursive ProxyJump support
+ * and cycle protection) into an ordered list of concrete JumpHopConfig entries.
+ */
+export function resolveProxyJumpChain(
+  proxyJump: string | undefined,
+  defaultUsername: string,
+  sshHosts: SshConfigHostEntry[],
+  allProfiles: Array<ServerProfile & { password?: string; passphrase?: string }> = []
+): JumpHopConfig[] {
+  if (!proxyJump) return [];
+  const trimmed = proxyJump.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'none') return [];
+
+  const defaultKeys = findDefaultSshKeyPaths();
+  const result: JumpHopConfig[] = [];
+  const visited = new Set<string>();
+
+  const expand = (spec: string) => {
+    const tokens = spec
+      .split(',')
+      .map((t) => t.trim())
+      .filter((t) => t.length > 0 && t.toLowerCase() !== 'none');
+
+    for (const tok of tokens) {
+      const parsed = parseProxyJumpToken(tok);
+      const key = parsed.hostOrAlias.toLowerCase();
+      if (visited.has(key)) continue;
+      visited.add(key);
+
+      // Look up alias in ~/.ssh/config first, then in saved Termind profiles
+      const sshMatch = sshHosts.find(
+        (h) => h.alias.toLowerCase() === key || h.hostName.toLowerCase() === key
+      );
+      const profMatch = allProfiles.find(
+        (p) =>
+          p.sshHostAlias?.toLowerCase() === key ||
+          p.name.toLowerCase() === key ||
+          p.host.toLowerCase() === key
+      );
+
+      // If the jump host itself defines a ProxyJump, connect through its jumps first
+      const nestedJump = sshMatch?.proxyJump || profMatch?.proxyJump;
+      if (nestedJump && nestedJump.trim().toLowerCase() !== 'none') {
+        expand(nestedJump);
+      }
+
+      const host = sshMatch?.hostName || profMatch?.host || parsed.hostOrAlias;
+      const port = parsed.port || sshMatch?.port || profMatch?.port || 22;
+      const username =
+        parsed.user || sshMatch?.user || profMatch?.username || defaultUsername || 'root';
+      const privateKeyPath =
+        sshMatch?.identityFile || profMatch?.privateKeyPath || defaultKeys[0];
+      const password = profMatch?.password;
+      const passphrase = profMatch?.passphrase;
+      const authType: AuthType = sshMatch?.identityFile
+        ? 'privateKey'
+        : profMatch?.authType || (password ? 'password' : privateKeyPath ? 'privateKey' : 'agent');
+
+      result.push({
+        label: sshMatch?.alias || profMatch?.name || parsed.hostOrAlias,
+        host,
+        port,
+        username,
+        authType,
+        privateKeyPath,
+        password,
+        passphrase,
+      });
+    }
+  };
+
+  expand(trimmed);
+  return result;
 }

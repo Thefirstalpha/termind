@@ -23,6 +23,12 @@ import {
 } from '../src/main/session/securityParsers';
 import { detectCwdFromTerminalChunk } from '../src/main/session/telemetryParsers';
 import { redactSecrets } from '../src/main/logging/AuditLogger';
+import {
+  parseProxyJumpToken,
+  parseSshConfigContent,
+  resolveProxyJumpChain,
+  upsertSshConfigHostContent,
+} from '../src/main/storage/sshConfig';
 
 describe('AI Safety Classifier', () => {
   it('flags destructive commands as critical', () => {
@@ -179,5 +185,57 @@ describe('Telemetry CWD Detection & Log Secret Redaction', () => {
     const out = redactSecrets('Authorization: Bearer sk-1234567890abcdef and ?key=AIzaSySecret12345');
     assert.ok(!out.includes('sk-1234567890abcdef'));
     assert.ok(!out.includes('AIzaSySecret12345'));
+  });
+});
+
+describe('SSH Config & ProxyJump Resolution', () => {
+  it('parses ProxyJump tokens (alias, user@host:port, IPv6)', () => {
+    assert.deepEqual(parseProxyJumpToken('bastion'), { user: undefined, hostOrAlias: 'bastion', port: undefined });
+    assert.deepEqual(parseProxyJumpToken('admin@10.0.0.1:2222'), { user: 'admin', hostOrAlias: '10.0.0.1', port: 2222 });
+    assert.deepEqual(parseProxyJumpToken('root@[2001:db8::1]:2200'), { user: 'root', hostOrAlias: '2001:db8::1', port: 2200 });
+  });
+
+  it('resolves single, chained, and recursive ProxyJump hops from ~/.ssh/config', () => {
+    const cfg = `
+Host bastion
+    HostName 203.0.113.10
+    User ops
+    Port 2222
+
+Host mid
+    HostName 10.10.0.5
+    User deploy
+    ProxyJump bastion
+
+Host private-db
+    HostName 10.20.0.12
+    User postgres
+    ProxyJump mid
+`;
+    const parsed = parseSshConfigContent(cfg, '/home/user/.ssh/config');
+    const target = parsed.hosts.find((h) => h.alias === 'private-db');
+    assert.equal(target?.proxyJump, 'mid');
+
+    const chain = resolveProxyJumpChain(target?.proxyJump, 'postgres', parsed.hosts, []);
+    assert.equal(chain.length, 2);
+    assert.equal(chain[0].host, '203.0.113.10');
+    assert.equal(chain[0].port, 2222);
+    assert.equal(chain[0].username, 'ops');
+    assert.equal(chain[1].host, '10.10.0.5');
+    assert.equal(chain[1].username, 'deploy');
+
+    assert.equal(resolveProxyJumpChain('none', 'root', parsed.hosts, []).length, 0);
+  });
+
+  it('writes ProxyJump cleanly when upserting a ~/.ssh/config block', () => {
+    const updated = upsertSshConfigHostContent('', {
+      alias: 'internal',
+      hostName: '10.0.1.5',
+      user: 'ubuntu',
+      port: 22,
+      proxyJump: 'bastion',
+    });
+    assert.ok(updated.includes('Host internal'));
+    assert.ok(updated.includes('ProxyJump bastion'));
   });
 });

@@ -109,6 +109,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [password, setPassword] = useState('');
   const [privateKeyPath, setPrivateKeyPath] = useState('');
   const [passphrase, setPassphrase] = useState('');
+  const [proxyJump, setProxyJump] = useState('');
   const [group, setGroup] = useState('Production');
   const [color, setColor] = useState(SWATCHES[0]);
   const [telemetryMode, setTelemetryMode] = useState<TelemetryPreference>('auto');
@@ -133,6 +134,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         setPassword('');
         setPrivateKeyPath(editing.privateKeyPath || '');
         setPassphrase('');
+        setProxyJump(editing.proxyJump || '');
         setGroup(editing.group || 'Serveurs');
         setColor(editing.color || SWATCHES[0]);
         setTelemetryMode(editing.telemetryMode || 'auto');
@@ -150,6 +152,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         setPassword('');
         setPrivateKeyPath('');
         setPassphrase('');
+        setProxyJump('');
         setGroup(defaultSaveToSshConfig ? '~/.ssh/config' : 'Production');
         setColor(SWATCHES[0]);
         setTelemetryMode('auto');
@@ -249,6 +252,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         password: password || undefined,
         privateKeyPath: privateKeyPath || undefined,
         passphrase: passphrase || undefined,
+        proxyJump: proxyJump.trim() || undefined,
         group: group.trim() || (saveToSshConfig ? '~/.ssh/config' : 'Serveurs'),
         color,
         telemetryMode,
@@ -442,6 +446,19 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   required
+                />
+              </div>
+
+              <div className="field full">
+                <label htmlFor="prof-proxyjump">
+                  JumpHost / ProxyJump <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>(optionnel)</span>
+                </label>
+                <input
+                  id="prof-proxyjump"
+                  className="input-box mono"
+                  placeholder="ex: bastion ou user@bastion.exemple.com:2222 (séparés par des virgules pour plusieurs sauts)"
+                  value={proxyJump}
+                  onChange={(e) => setProxyJump(e.target.value)}
                 />
               </div>
 
