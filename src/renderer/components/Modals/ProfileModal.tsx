@@ -299,7 +299,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         style={{
           padding: '8px 18px',
           borderBottom: '1px solid var(--border)',
-          background: 'rgba(8, 12, 18, 0.35)',
+          background: 'var(--bg-canvas)',
           display: 'flex',
           gap: 6,
         }}

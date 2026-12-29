@@ -2041,7 +2041,7 @@ dialog.onboarding-dialog::backdrop {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  background: rgba(8, 12, 18, 0.45);
+  background: var(--bg-canvas);
 }
 
 .form-grid {
@@ -2068,6 +2068,11 @@ dialog.onboarding-dialog::backdrop {
 
 .field select.input-box {
   background: var(--bg-canvas);
+}
+
+select.input-box option {
+  background: var(--bg-surface);
+  color: var(--text-primary);
 }
 
 .color-swatches {
