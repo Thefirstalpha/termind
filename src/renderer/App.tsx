@@ -61,6 +61,7 @@ import { AiCopilotPanel } from './components/Ai/AiCopilotPanel';
 import { MacroDrawer } from './components/Macros/MacroDrawer';
 import { MacroModal } from './components/Macros/MacroModal';
 import { SecretModal } from './components/Macros/SecretModal';
+import { QuickActionPopover } from './components/Macros/QuickActionPopover';
 import { ProfileModal } from './components/Modals/ProfileModal';
 import { SshConfigModal } from './components/Modals/SshConfigModal';
 import { OnboardingModal } from './components/Modals/OnboardingModal';
@@ -198,6 +199,8 @@ export const App: React.FC = () => {
   const [macros, setMacros] = useState<MacroShortcut[]>([]);
   const [macroDrawerOpen, setMacroDrawerOpen] = useState(false);
   const [macroDrawerTab, setMacroDrawerTab] = useState<'macros' | 'secrets'>('macros');
+  const [quickPopoverOpen, setQuickPopoverOpen] = useState(false);
+  const [quickPopoverMode, setQuickPopoverMode] = useState<'macros' | 'secrets'>('macros');
   const [macroModalOpen, setMacroModalOpen] = useState(false);
   const [editingMacro, setEditingMacro] = useState<MacroShortcut | null>(null);
   const [deleteMacroTarget, setDeleteMacroTarget] = useState<MacroShortcut | null>(null);
@@ -644,30 +647,30 @@ export const App: React.FC = () => {
   secretsRef.current = terminalSecrets;
   const activeSessionRef = useRef(activeSession);
   activeSessionRef.current = activeSession;
-  const macroDrawerOpenRef = useRef(macroDrawerOpen);
-  macroDrawerOpenRef.current = macroDrawerOpen;
-  const macroDrawerTabRef = useRef(macroDrawerTab);
-  macroDrawerTabRef.current = macroDrawerTab;
+  const quickPopoverOpenRef = useRef(quickPopoverOpen);
+  quickPopoverOpenRef.current = quickPopoverOpen;
+  const quickPopoverModeRef = useRef(quickPopoverMode);
+  quickPopoverModeRef.current = quickPopoverMode;
 
   useEffect(() => {
     const onMacroKey = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'm') {
         e.preventDefault();
-        if (macroDrawerOpenRef.current && macroDrawerTabRef.current === 'macros') {
-          setMacroDrawerOpen(false);
+        if (quickPopoverOpenRef.current && quickPopoverModeRef.current === 'macros') {
+          setQuickPopoverOpen(false);
         } else {
-          setMacroDrawerTab('macros');
-          setMacroDrawerOpen(true);
+          setQuickPopoverMode('macros');
+          setQuickPopoverOpen(true);
         }
         return;
       }
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'p') {
         e.preventDefault();
-        if (macroDrawerOpenRef.current && macroDrawerTabRef.current === 'secrets') {
-          setMacroDrawerOpen(false);
+        if (quickPopoverOpenRef.current && quickPopoverModeRef.current === 'secrets') {
+          setQuickPopoverOpen(false);
         } else {
-          setMacroDrawerTab('secrets');
-          setMacroDrawerOpen(true);
+          setQuickPopoverMode('secrets');
+          setQuickPopoverOpen(true);
         }
         return;
       }
@@ -1236,8 +1239,12 @@ export const App: React.FC = () => {
             type="button"
             className="tb-pill"
             onClick={() => {
-              setMacroDrawerTab('macros');
-              setMacroDrawerOpen(true);
+              if (quickPopoverOpen && quickPopoverMode === 'macros') {
+                setQuickPopoverOpen(false);
+              } else {
+                setQuickPopoverMode('macros');
+                setQuickPopoverOpen(true);
+              }
             }}
             title={t.titlebar.macrosTitle}
           >
@@ -1249,8 +1256,12 @@ export const App: React.FC = () => {
             type="button"
             className="tb-pill"
             onClick={() => {
-              setMacroDrawerTab('secrets');
-              setMacroDrawerOpen(true);
+              if (quickPopoverOpen && quickPopoverMode === 'secrets') {
+                setQuickPopoverOpen(false);
+              } else {
+                setQuickPopoverMode('secrets');
+                setQuickPopoverOpen(true);
+              }
             }}
             title={t.titlebar.vaultTitle}
           >
@@ -1808,8 +1819,8 @@ export const App: React.FC = () => {
                               className="btn btn-sm"
                               style={{ height: 24, padding: '0 7px', fontSize: 11 }}
                               onClick={() => {
-                                setMacroDrawerTab('macros');
-                                setMacroDrawerOpen(true);
+                                setQuickPopoverMode('macros');
+                                setQuickPopoverOpen(true);
                               }}
                               title={t.titlebar.macrosTitle}
                             >
@@ -1820,8 +1831,8 @@ export const App: React.FC = () => {
                               className="btn btn-sm"
                               style={{ height: 24, padding: '0 7px', fontSize: 11 }}
                               onClick={() => {
-                                setMacroDrawerTab('secrets');
-                                setMacroDrawerOpen(true);
+                                setQuickPopoverMode('secrets');
+                                setQuickPopoverOpen(true);
                               }}
                               title={t.titlebar.vaultTitle}
                             >
@@ -2211,6 +2222,33 @@ export const App: React.FC = () => {
           </>
         )}
       </div>
+
+      <QuickActionPopover
+        open={quickPopoverOpen}
+        mode={quickPopoverMode}
+        macros={macros}
+        secrets={terminalSecrets}
+        profiles={profiles}
+        activeProfileId={activeSession?.profileId ?? null}
+        hasActiveSession={activeSession !== null}
+        onModeChange={setQuickPopoverMode}
+        onClose={() => setQuickPopoverOpen(false)}
+        onRunMacro={(m, forceInsert) => handleRunMacro(m, forceInsert)}
+        onInjectSecret={(s) => void handleInjectSecret(s)}
+        onCopySecret={(s) => void handleCopySecret(s)}
+        onCreateMacro={() => {
+          setEditingMacro(null);
+          setMacroModalOpen(true);
+        }}
+        onCreateSecret={() => {
+          setEditingSecret(null);
+          setSecretModalOpen(true);
+        }}
+        onOpenManager={(tab) => {
+          setMacroDrawerTab(tab);
+          setMacroDrawerOpen(true);
+        }}
+      />
 
       <OnboardingModal
         open={onboardingOpen}

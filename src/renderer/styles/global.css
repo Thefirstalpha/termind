@@ -1876,6 +1876,139 @@ table.data-table tbody tr.selected {
   border: 1px solid var(--border);
 }
 
+/* Compact Floating Quick-Picker Bubble (Macros & Password Vault) */
+.quick-popover-anchor {
+  position: fixed;
+  top: 46px;
+  right: 18px;
+  z-index: 60;
+  pointer-events: none;
+}
+
+.quick-popover-card {
+  pointer-events: auto;
+  width: min(390px, calc(100vw - 24px));
+  background: var(--bg-surface);
+  border: 1px solid var(--border-accent);
+  border-radius: 12px;
+  box-shadow: 0 20px 54px rgba(0, 0, 0, 0.42), 0 0 0 1px var(--border);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.quick-popover-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  background: var(--bg-canvas);
+  border-bottom: 1px solid var(--border);
+}
+
+.quick-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  transition: all 100ms ease;
+}
+
+.quick-tab:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.quick-tab.active {
+  background: var(--bg-active);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.quick-count {
+  font-size: 10px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.quick-popover-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-card);
+}
+
+.quick-search-input {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.quick-search-input::placeholder {
+  color: var(--text-muted);
+}
+
+.quick-popover-list {
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.quick-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background 90ms ease;
+}
+
+.quick-item.selected,
+.quick-item:hover {
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+
+.quick-popover-empty {
+  padding: 18px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.quick-popover-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-canvas);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
 .tool-card.pending {
   border-color: rgba(251, 191, 36, 0.55);
   background: rgba(251, 191, 36, 0.05);
