@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'ele
 import type {
   AiConfigSavePayload,
   AiRunEvent,
+  AppUpdateInfo,
   LogEntry,
   MacroShortcutSavePayload,
   MetricsEvent,
@@ -30,6 +31,10 @@ const api: TermindApi = {
   windowMaximize: () => ipcRenderer.invoke('termind:window:maximize'),
   windowClose: () => ipcRenderer.invoke('termind:window:close'),
   windowIsMaximized: () => ipcRenderer.invoke('termind:window:isMaximized'),
+  getAppVersion: () => ipcRenderer.invoke('termind:app:version'),
+  checkForUpdates: () => ipcRenderer.invoke('termind:update:check'),
+  downloadAndInstallUpdate: () => ipcRenderer.invoke('termind:update:install'),
+  onUpdateStatus: (cb) => subscribe<AppUpdateInfo>('termind:update:status', cb),
   clipboardReadText: () => ipcRenderer.invoke('termind:clipboard:readText'),
   clipboardWriteText: (text: string) => ipcRenderer.invoke('termind:clipboard:writeText', text),
 

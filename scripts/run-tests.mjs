@@ -36,7 +36,7 @@ try {
             namespace: 'electron-stub',
           }));
           b.onLoad({ filter: /.*/, namespace: 'electron-stub' }, () => ({
-            contents: 'export const app = { getPath: () => "" };',
+            contents: 'export const app = { getPath: () => "", getVersion: () => "1.0.0", quit: () => {} }; export const shell = { openPath: async () => "", openExternal: async () => {} };',
             loader: 'js',
           }));
         },

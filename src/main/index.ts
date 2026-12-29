@@ -13,12 +13,14 @@ import { TermindStore } from './storage/store';
 import { AuditLogger, extractErrorDetail } from './logging/AuditLogger';
 import { SessionManager } from './session/SessionManager';
 import { AiOrchestrator } from './ai/AiOrchestrator';
+import { GitHubUpdater } from './updater/GitHubUpdater';
 
 let mainWindow: BrowserWindow | null = null;
 let store: TermindStore;
 let auditLogger: AuditLogger;
 let sessionManager: SessionManager;
 let aiOrchestrator: AiOrchestrator;
+let githubUpdater: GitHubUpdater;
 
 function resolveAppIconPath(): string | undefined {
   const fileName = process.platform === 'win32' ? 'icon.ico' : 'icon.png';
@@ -98,6 +100,9 @@ function registerIpcHandlers(): void {
   });
   ipcMain.handle('termind:window:close', () => mainWindow?.close());
   ipcMain.handle('termind:window:isMaximized', () => mainWindow?.isMaximized() ?? false);
+  ipcMain.handle('termind:app:version', () => githubUpdater.getCurrentVersion());
+  ipcMain.handle('termind:update:check', () => githubUpdater.checkForUpdates(false));
+  ipcMain.handle('termind:update:install', () => githubUpdater.downloadAndInstall());
   ipcMain.handle('termind:clipboard:readText', () => clipboard.readText());
   ipcMain.handle('termind:clipboard:writeText', (_e, text: string) => {
     clipboard.writeText(text);
@@ -655,6 +660,7 @@ app.whenReady().then(() => {
   auditLogger = new AuditLogger(() => mainWindow);
   sessionManager = new SessionManager(store, () => mainWindow, app.getAppPath(), auditLogger);
   aiOrchestrator = new AiOrchestrator(store, sessionManager, () => mainWindow, auditLogger);
+  githubUpdater = new GitHubUpdater(() => mainWindow, auditLogger);
 
   process.on('uncaughtException', (err) => {
     auditLogger.log({
@@ -688,6 +694,11 @@ app.whenReady().then(() => {
 
   registerIpcHandlers();
   createWindow();
+
+  // Check GitHub Releases silently 4s after launch
+  setTimeout(() => {
+    void githubUpdater.checkForUpdates(true);
+  }, 4000);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

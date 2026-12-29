@@ -6,6 +6,7 @@ import {
   Box,
   Columns2,
   Cpu,
+  Download,
   FileCode2,
   FolderTree,
   Gauge,
@@ -36,6 +37,7 @@ import type {
   AiConfig,
   AiConversationSummary,
   AiMessage,
+  AppUpdateInfo,
   LogEntry,
   MacroShortcut,
   ServerProfile,
@@ -211,6 +213,7 @@ export const App: React.FC = () => {
   const [deleteSecretTarget, setDeleteSecretTarget] = useState<TerminalSecret | null>(null);
 
   const [isMaximized, setIsMaximized] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastCounter = useRef(1);
 
@@ -270,6 +273,15 @@ export const App: React.FC = () => {
     void window.termind.listLogs().then(setLogs);
     void window.termind.listMacros().then(setMacros);
     void window.termind.listTerminalSecrets().then(setTerminalSecrets);
+    void window.termind.getAppVersion().then((v) =>
+      setUpdateInfo((prev) => prev ?? { currentVersion: v, updateAvailable: false, status: 'idle' })
+    );
+    const unsubUpdate = window.termind.onUpdateStatus((info) => {
+      setUpdateInfo(info);
+    });
+    return () => {
+      unsubUpdate();
+    };
   }, []);
 
   // Capture renderer uncaught errors / unhandled promise rejections without truncation
@@ -1202,6 +1214,27 @@ export const App: React.FC = () => {
         </div>
 
         <div className="titlebar-right">
+          {updateInfo && (updateInfo.updateAvailable || updateInfo.status === 'downloading') && (
+            <button
+              type="button"
+              className="tb-pill agent-active"
+              disabled={updateInfo.status === 'downloading'}
+              onClick={() => void window.termind.downloadAndInstallUpdate()}
+              title={
+                updateInfo.assetName
+                  ? `Download & install ${updateInfo.assetName}`
+                  : `Open release v${updateInfo.latestVersion}`
+              }
+            >
+              <Download size={12} />
+              <span>
+                {updateInfo.status === 'downloading'
+                  ? `${updateInfo.downloadPercent ?? 0}%`
+                  : `Update v${updateInfo.latestVersion}`}
+              </span>
+            </button>
+          )}
+
           {demoMode && (
             <button
               type="button"
@@ -2254,6 +2287,9 @@ export const App: React.FC = () => {
         open={onboardingOpen}
         isFirstLaunch={isFirstLaunch}
         currentDemoMode={demoMode}
+        updateInfo={updateInfo}
+        onCheckUpdates={() => void window.termind.checkForUpdates()}
+        onInstallUpdate={() => void window.termind.downloadAndInstallUpdate()}
         onComplete={(useDemo) => void handleCompleteOnboarding(useDemo)}
         onClose={() => setOnboardingOpen(false)}
       />

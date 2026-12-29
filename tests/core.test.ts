@@ -29,6 +29,7 @@ import {
   resolveProxyJumpChain,
   upsertSshConfigHostContent,
 } from '../src/main/storage/sshConfig';
+import { compareSemver, pickReleaseAsset } from '../src/main/updater/GitHubUpdater';
 
 describe('AI Safety Classifier', () => {
   it('flags destructive commands as critical', () => {
@@ -237,5 +238,25 @@ Host private-db
     });
     assert.ok(updated.includes('Host internal'));
     assert.ok(updated.includes('ProxyJump bastion'));
+  });
+});
+
+describe('GitHub Auto-Updater Helpers', () => {
+  it('compares semantic versions accurately', () => {
+    assert.equal(compareSemver('1.0.1', '1.0.0'), 1);
+    assert.equal(compareSemver('v1.2.0', '1.1.9'), 1);
+    assert.equal(compareSemver('v1.0.0', '1.0.0'), 0);
+    assert.equal(compareSemver('1.0.0', '2.0.0'), -1);
+  });
+
+  it('picks the matching OS installer asset from GitHub Release', () => {
+    const assets = [
+      { name: 'Termind-1.1.0-win-x64-setup.exe', browser_download_url: 'https://example/win.exe', size: 10 },
+      { name: 'Termind-1.1.0-mac-arm64.dmg', browser_download_url: 'https://example/mac-arm.dmg', size: 10 },
+      { name: 'Termind-1.1.0-linux-x64.AppImage', browser_download_url: 'https://example/linux.AppImage', size: 10 },
+    ];
+    assert.equal(pickReleaseAsset(assets, 'win32', 'x64')?.name, 'Termind-1.1.0-win-x64-setup.exe');
+    assert.equal(pickReleaseAsset(assets, 'darwin', 'arm64')?.name, 'Termind-1.1.0-mac-arm64.dmg');
+    assert.equal(pickReleaseAsset(assets, 'linux', 'x64')?.name, 'Termind-1.1.0-linux-x64.AppImage');
   });
 });

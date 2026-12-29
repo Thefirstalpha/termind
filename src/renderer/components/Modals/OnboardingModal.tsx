@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { Check, Globe, Palette, Server, Sparkles, X } from 'lucide-react';
+import { Check, Download, Globe, Palette, RefreshCw, Server, Sparkles, X } from 'lucide-react';
+import type { AppUpdateInfo } from '../../../shared/types';
 import { useI18n } from '../../i18n';
 import { useTheme } from '../../theme';
 
@@ -7,6 +8,9 @@ interface OnboardingModalProps {
   open: boolean;
   isFirstLaunch: boolean;
   currentDemoMode: boolean;
+  updateInfo?: AppUpdateInfo | null;
+  onCheckUpdates?: () => void;
+  onInstallUpdate?: () => void;
   onComplete: (useDemoPack: boolean) => void;
   onClose?: () => void;
 }
@@ -15,6 +19,9 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   open,
   isFirstLaunch,
   currentDemoMode,
+  updateInfo,
+  onCheckUpdates,
+  onInstallUpdate,
   onComplete,
   onClose,
 }) => {
@@ -254,6 +261,66 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
             </button>
           </div>
         </div>
+
+        {/* 4. Version & GitHub Auto-Update (in Preferences mode) */}
+        {!isFirstLaunch && updateInfo && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              padding: '10px 12px',
+              borderRadius: 9,
+              background: 'var(--bg-card)',
+              border: '1px solid var(--border)',
+              flexWrap: 'wrap',
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <span style={{ fontSize: 12, fontWeight: 600 }}>
+                Termind <span className="mono">v{updateInfo.currentVersion}</span>
+              </span>
+              <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                {updateInfo.status === 'checking'
+                  ? 'Checking GitHub Releases...'
+                  : updateInfo.status === 'downloading'
+                    ? `Downloading v${updateInfo.latestVersion} (${updateInfo.downloadPercent ?? 0}%)...`
+                    : updateInfo.updateAvailable
+                      ? `New release available: v${updateInfo.latestVersion}`
+                      : updateInfo.status === 'up_to_date'
+                        ? 'Up to date'
+                        : updateInfo.status === 'error'
+                          ? updateInfo.error || 'Update check failed'
+                          : 'GitHub Releases auto-update'}
+              </span>
+            </div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              {updateInfo.updateAvailable && onInstallUpdate ? (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ok"
+                  disabled={updateInfo.status === 'downloading'}
+                  onClick={onInstallUpdate}
+                >
+                  <Download size={12} /> Update v{updateInfo.latestVersion}
+                </button>
+              ) : (
+                onCheckUpdates && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={updateInfo.status === 'checking'}
+                    onClick={onCheckUpdates}
+                  >
+                    <RefreshCw size={12} className={updateInfo.status === 'checking' ? 'spin' : ''} />
+                    Check updates
+                  </button>
+                )
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="dialog-foot">

@@ -621,12 +621,33 @@ export interface SecurityAuditSnapshot {
   findings: SecurityFinding[];
 }
 
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion?: string;
+  updateAvailable: boolean;
+  releaseName?: string;
+  releaseUrl?: string;
+  releaseNotes?: string;
+  publishedAt?: string;
+  assetName?: string;
+  assetUrl?: string;
+  assetSize?: number;
+  status: 'idle' | 'checking' | 'available' | 'up_to_date' | 'downloading' | 'ready' | 'error';
+  downloadPercent?: number;
+  downloadedPath?: string;
+  error?: string;
+}
+
 export interface TermindApi {
   // Window controls & clipboard
   windowMinimize: () => Promise<void>;
   windowMaximize: () => Promise<void>;
   windowClose: () => Promise<void>;
   windowIsMaximized: () => Promise<boolean>;
+  getAppVersion: () => Promise<string>;
+  checkForUpdates: () => Promise<AppUpdateInfo>;
+  downloadAndInstallUpdate: () => Promise<AppUpdateInfo>;
+  onUpdateStatus: (cb: (info: AppUpdateInfo) => void) => () => void;
   clipboardReadText: () => Promise<string>;
   clipboardWriteText: (text: string) => Promise<void>;
 
