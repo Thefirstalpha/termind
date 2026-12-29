@@ -5,102 +5,108 @@
 <h1 align="center">Termind</h1>
 
 <p align="center">
-  <strong>All-in-one Linux server administration cockpit: GPU-accelerated SSH Terminal, synced SFTP, Real-time Monitoring, Security Audit, Full Audit Logs, and AI Copilot.</strong>
+  <strong>Your all-in-one Linux server cockpit — Terminal, File Explorer, Live Monitoring, Security Audit, and AI Assistant in one modern desktop app.</strong>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Electron-Desktop-22d3ee?style=flat-square&logo=electron&logoColor=white" alt="Electron" />
-  <img src="https://img.shields.io/badge/React-19-61dafb?style=flat-square&logo=react&logoColor=black" alt="React 19" />
-  <img src="https://img.shields.io/badge/TypeScript-Strict-3178c6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" />
-  <img src="https://img.shields.io/badge/i18n-EN%20%7C%20FR-818cf8?style=flat-square" alt="Languages EN FR" />
+  <img src="https://img.shields.io/badge/Platform-Desktop-22d3ee?style=flat-square" alt="Desktop" />
+  <img src="https://img.shields.io/badge/Languages-EN%20%7C%20FR-818cf8?style=flat-square" alt="Languages EN FR" />
   <img src="https://img.shields.io/badge/License-MIT-34d399?style=flat-square" alt="MIT License" />
 </p>
 
 ---
 
-## Overview
+## Why Termind?
 
-**Termind** brings everything a Linux sysadmin or DevOps engineer needs into a single dark desktop cockpit inspired by **Windows Terminal**, **MobaXterm**, and **Grafana** — giving you a live visual dashboard and full server control as if a monitor were plugged directly into your server, while everything runs securely over SSH in the background.
+Managing a Linux server usually means juggling multiple windows: a terminal for commands, a separate tool for file transfers, another window for logs, and manual commands just to check CPU, memory, or security status.
 
-On first launch, an **interactive demo Linux server (`prod-eu-west-01`)** is preconfigured so you can immediately explore the terminal, SFTP explorer, remote editor, real-time metrics, `systemd`, Docker, Linux security audit, and AI Copilot without needing a remote host.
+**Termind** brings everything together in a single, clean dark interface — giving you a visual, real-time view of your servers as if a screen were plugged directly into them, while everything runs securely over SSH in the background.
 
-## Key Features
+Want to try it right away? Termind includes a **built-in interactive Demo Server** so you can explore every feature on first launch without connecting a real machine.
 
-### SSH Terminal, SFTP & Remote Code Editor
-- **SSH Connection Manager & Session Environments**: group servers by environment, customize tab colors, and authenticate with password (locally encrypted via OS keychain / DPAPI), private keys (`Ed25519` / `RSA`, with automatic `~/.ssh/id_*` fallback), or OpenSSH Agent. Define multiple **session environments** per server (initial working directory synced with SFTP, `export KEY=VALUE` variables, and startup scripts such as `source .venv/bin/activate`, `conda activate`, or `docker compose ps`).
-- **Native `~/.ssh/config` Integration**: automatic discovery of `Host` blocks (including `Host *`, `IdentityFile`, `Include`), OpenSSH-safe custom metadata comments (`# termind:name=...`, `# termind:group=...`, `# termind:color=...`), non-destructive surgical updates with `.termind.bak` backups, and a built-in raw config editor.
-- **GPU-Accelerated Terminal, Cross-Server Split & Resizable Panels (`xterm.js` + WebGL)**: persistent multi-tab sessions across view switches, side-by-side **split terminal** (even across **2 distinct servers**), resizable Sidebar / SFTP / Split / AI panels, `TCP_NODELAY`, fire-and-forget IPC, built-in search (`Ctrl+Shift+F`), smart `Ctrl+C`/`V` & right-click copy/paste.
-- **Command Macros & Shortcuts (`Ctrl+Shift+M`)**: save single commands or multi-line scripts (global or per-server), bind custom keyboard shortcuts (`Ctrl+Alt+1`…), and choose between auto-execute or editable insertion.
-- **Encrypted Terminal Password Vault (`Ctrl+Shift+P`)**: store terminal passwords (`sudo`, databases, SSH passphrases, API tokens) encrypted via OS `safeStorage` / DPAPI. Inject silently into the active PTY directly from the Electron main process (or via custom shortcuts) — plaintext secrets never enter the renderer or audit logs.
-- **MobaXterm-style SFTP Explorer & CodeMirror 6 Editor**: bidirectional **Terminal ↔ SFTP** directory sync (OSC 7 / prompt tracking + `cd` to terminal), drag-and-drop upload, download, mkdir/rename/delete, and syntax-highlighted editing (`Ctrl+S` direct SFTP save).
+---
 
-### Hybrid Real-Time Monitoring & Server Administration
-- **Dual Telemetry Modes**:
-  | Mode | Server Setup | Interval | Transport |
-  | :--- | :--- | :--- | :--- |
-  | **Agentless (SSH)** *(default)* | None | ~3.5 s | Single batched POSIX probe (`/proc`, `df`, network) multiplexed over SSH |
-  | **Termind Agent** *(optional, 1-click)* | `termind-agent.py` (Python 3 stdlib) | 500–750 ms | Listens on `127.0.0.1:47291` only, queried through an SSH loopback tunnel (`forwardOut`, **zero exposed ports**) |
-- **Live System Dashboard**: global & per-core CPU, RAM / Cache / Buffers / Swap breakdown, disk partitions & I/O rates, RX/TX network throughput, uptime, and thermal sensors.
-- **Processes, `systemd` & Docker**: sortable process table (`SIGTERM`/`SIGKILL`), `systemd` service control (`start`/`stop`/`restart`/`reload` + `journalctl` viewer), and Docker container management (stats, logs, and 1-click `docker exec` terminal tab).
+## What You Can Do with Termind
 
-### Linux Security Audit
-- Dedicated **Security** tab computing a **0–100 score (Grade A–F)**, severity filters, **Markdown report export**, and 1-click **Fix with AI** remediation:
-  - **Listening Ports (`ss -tulnp`)**: distinguishes network-exposed (`0.0.0.0`) vs local (`127.0.0.1`) ports and flags exposed sensitive services (FTP, Telnet, SMB, MySQL, PostgreSQL, Redis, Docker API, Elasticsearch, Memcached, MongoDB).
-  - **Firewall**: automatic detection of `UFW`, `firewalld`, `nftables`, and `iptables`.
-  - **`sshd_config` Audit**: checks `PermitRootLogin`, `PasswordAuthentication`, `PubkeyAuthentication`, `PermitEmptyPasswords`, `MaxAuthTries`, `X11Forwarding`.
-  - **Fail2ban & SSH Intrusion Attempts (48h)**: active jails, banned IPs, top attacking IPs (`journalctl` / `auth.log`), and recent logins (`last`).
-  - **Privileged Accounts & Access**: UID 0 accounts, `sudo`/`wheel`/`docker` group members, interactive shells, empty-password accounts, and `authorized_keys` count.
-  - **Kernel Hardening (`sysctl`) & MAC**: checks CIS kernel flags (`tcp_syncookies`, ASLR `randomize_va_space`, `accept_redirects`, `rp_filter`, `kptr_restrict`, protected hardlinks/symlinks), **AppArmor / SELinux** status, auto-updates, and pending reboot detection.
-  - **TLS / SSL Certificates & File Permissions**: scans Let's Encrypt / Nginx certs for upcoming expiration (`< 21 days`) and audits critical file permissions (`/etc/shadow`, `/etc/sudoers`, `sshd_config`, `~/.ssh`).
-  - **Security Updates**: supports `apt`, `dnf`, `yum`, `apk`, and `pacman`.
+### Fast Multi-Tab Terminal & Split View
+- **Multiple Tabs & Side-by-Side Split**: open several shells on the same host or place **two different servers side by side** in resizable panes.
+- **Smooth, Responsive Experience**: hardware-accelerated rendering, instant search (`Ctrl+Shift+F`), smart copy/paste (`Ctrl+C`/`V` and right-click).
+- **Session Environments**: configure reusable connection profiles that automatically open in the right folder, load environment variables, and run startup commands (such as activating a virtual environment).
+- **Native SSH Config Support**: automatically discovers your existing `~/.ssh/config` hosts, lets you assign custom names and colors, and safely updates the file with automatic backups.
 
-### Multi-Provider AI Copilot with Human-in-the-Loop Safety
-- Works with **Ollama (local)** (with automatic model discovery), **OpenAI & OpenAI-compatible APIs** (OpenRouter, Groq, Mistral, DeepSeek, LM Studio, vLLM), **Anthropic Claude**, and **Google Gemini**.
-- **15 Real Administration Tools**: system overview, read/write shell commands, SFTP directory/file ops, **sudo file writing** (`write_file` with `use_sudo`, powered by Vault / approval sudo auth), processes, `systemd`, Docker, and full security audit.
-- **Live Execution Transparency**: clear visual distinction between **AI Model Thinking**, **Running on Server** (with **live streaming stdout/stderr**, duration, exit code, `No limit` timeout toggle, and per-command **Kill** button), and **Awaiting Your Approval**, plus **Stop**, **Retry**, and **`+10` / `+25` steps** continuation controls.
-- **Multi-Session Persistent History**: create, rename, and switch between multiple AI conversations per server profile.
-- **3 Autonomy Modes**: **Hybrid** *(recommended — auto read-only diagnostics, manual approval for changes)*, **Strict** *(approval on every tool)*, and **Autopilot** *(automatic except permanent critical safety guardrails)*.
+### Synced File Explorer & Built-in Editor
+- **Effortless File Management**: browse remote folders alongside your terminal with automatic directory sync, drag-and-drop uploads, downloads, rename, and delete.
+- **Edit Files Directly**: open config files, scripts, and logs with syntax highlighting and save straight back to your server with `Ctrl+S`.
 
-### Full Untruncated Audit Logs & Language Packs
-- **Logs & Audit (`Ctrl+Shift+L`)**: rotating local JSONL logs (`%APPDATA%/termind/termind-data/logs/termind-YYYY-MM-DD.jsonl`) recording commands, exit codes, durations, full `STDOUT`/`STDERR`, raw HTTP errors, and stack traces with automatic secret redaction.
-- **Language Packs**: ships with **English (default)** and **French (`EN` / `FR` switcher in the titlebar)** via modular packs in `src/renderer/i18n/locales/`.
+### Command Macros & Encrypted Password Vault
+- **Command Macros (`Ctrl+Shift+M`)**: save frequently used commands or multi-line scripts, assign custom keyboard shortcuts, and run or insert them in one click.
+- **Encrypted Password Vault (`Ctrl+Shift+P`)**: securely store terminal passwords (`sudo`, database passwords, API tokens) encrypted using your operating system's native keychain. Inject them silently into the terminal without ever exposing them in plain text or logs.
 
-## Installation & Quick Start
+### Real-Time System Monitoring & Administration
+- **Instant Health Overview**: track CPU (overall and per core), memory & swap, disk usage & I/O, network traffic, uptime, and temperature in real time.
+- **Works Out of the Box — No Setup Required**: starts monitoring immediately over SSH, with an optional 1-click lightweight agent for ultra-fast 500ms updates over a private SSH tunnel (zero open ports).
+- **Visual Server Controls**: inspect and stop processes, start/stop/restart system services with live logs, and manage containers with 1-click shell access.
 
-### Prerequisites
-- **Node.js** 22+
-- **pnpm** 10+
+### Built-in Security Audit
+- **One-Click Security Score (0–100, Grade A–F)** with clear, actionable recommendations and Markdown report export:
+  - Exposed network ports vs local-only services
+  - Firewall status and active rules
+  - SSH configuration hardening checks
+  - Intrusion attempts & brute-force protection
+  - Privileged accounts, kernel hardening, SSL/TLS certificate expiration, sensitive file permissions, and pending security updates
+
+### AI Assistant with Human-in-the-Loop Safety
+- **Connect Your Preferred AI**: works with local models as well as major cloud AI providers.
+- **Real Diagnostics & Guided Fixes**: ask the assistant to check server health, investigate errors, audit security, or update config files (including `sudo` support).
+- **Always Under Your Control**: read-only diagnostics run automatically while every system change waits for your explicit approval — with live command output, editable commands, `No limit` mode for long tasks, per-command **Kill**, **Stop**, and **Retry** controls.
+- **Persistent Multi-Session History**: keep separate AI conversations per server and pick up right where you left off.
+
+### Complete Audit Logs & Multi-Language Interface
+- **Full Activity Trace (`Ctrl+Shift+L`)**: inspect complete, untruncated command outputs and errors with automatic secret redaction and one-click export.
+- **English & French Included**: English by default, with an instant `EN / FR` switcher in the top bar and an easy-to-extend language pack system.
+
+---
+
+## Getting Started
+
+### Requirements
+- **Node.js** 22 or newer
+- **pnpm** 10 or newer
 
 ```bash
 git clone https://github.com/Thefirstalpha/termind.git
 cd termind
 pnpm install
 
-# Development mode (Vite HMR + Electron)
+# Launch in development mode
 pnpm dev
 
-# Production build + launch desktop app
+# Build and start the desktop app
 pnpm start
 ```
+
+---
 
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
 | :--- | :--- |
-| `Ctrl + Shift + A` | Toggle AI Copilot panel |
-| `Ctrl + Shift + M` | Open Command Macros & Shortcuts palette |
-| `Ctrl + Shift + P` | Open Encrypted Terminal Password Vault |
-| `Ctrl + Alt + 1..9` | Trigger bound macros or inject saved terminal passwords |
+| `Ctrl + Shift + A` | Toggle AI Assistant panel |
+| `Ctrl + Shift + M` | Open Command Macros palette |
+| `Ctrl + Shift + P` | Open Encrypted Password Vault |
+| `Ctrl + Alt + 1..9` | Trigger custom macro or password shortcuts |
 | `Ctrl + Shift + L` | Open / close Logs & Audit viewer |
-| `Ctrl + Shift + F` | Search inside the active terminal |
-| `Ctrl + C` / `Ctrl + V` | Smart copy (when selected, else `SIGINT`) / native paste in terminal |
-| `Ctrl + S` | Save the active remote file back to the server (SFTP) |
+| `Ctrl + Shift + F` | Search in active terminal |
+| `Ctrl + C` / `Ctrl + V` | Smart copy / paste in terminal |
+| `Ctrl + S` | Save active remote file |
+
+---
 
 ## Security & Contributing
 
-- See [SECURITY.md](SECURITY.md) for the security architecture and vulnerability reporting policy.
-- See [CONTRIBUTING.md](CONTRIBUTING.md) for project layout, adding new language packs, and pull request checks.
+- Read [SECURITY.md](SECURITY.md) for details on encryption, isolation, and reporting vulnerabilities.
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) if you would like to contribute code or add a new language pack.
 
 ## License
 
-Distributed under the [MIT](LICENSE) License.
+Released under the [MIT](LICENSE) License.
