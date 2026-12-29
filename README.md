@@ -1,16 +1,11 @@
 <p align="center">
-  <img src="resources/icons/icon.png" alt="Termind Logo" width="128" height="128" />
-</p>
-
-<h1 align="center">Termind</h1>
-
-<p align="center">
-  <strong>Your all-in-one Linux server cockpit — Terminal, File Explorer, Live Monitoring, Security Audit, and AI Assistant in one modern desktop app.</strong>
+  <img src="resources/banner.png" alt="Termind — All-in-one Linux Server Cockpit" width="100%" />
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Platform-Desktop-22d3ee?style=flat-square" alt="Desktop" />
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-22d3ee?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/Languages-EN%20%7C%20FR-818cf8?style=flat-square" alt="Languages EN FR" />
+  <img src="https://img.shields.io/badge/Themes-7%20Dark%20%26%20Light-a855f7?style=flat-square" alt="Themes" />
   <img src="https://img.shields.io/badge/License-MIT-34d399?style=flat-square" alt="MIT License" />
 </p>
 
