@@ -21,6 +21,7 @@ import {
   UserX,
 } from 'lucide-react';
 import type { SecurityAuditSnapshot } from '../../../shared/types';
+import { useI18n } from '../../i18n';
 
 interface SecurityViewProps {
   sessionId: string;
@@ -35,6 +36,7 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
   onAskAi,
   onNotify,
 }) => {
+  const { t, fmt } = useI18n();
   const portsCaptionId = useId();
   const [audit, setAudit] = useState<SecurityAuditSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
@@ -75,8 +77,8 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
       );
     }
     await window.termind.clipboardWriteText(lines.join('\n'));
-    onNotify('Rapport d’audit Markdown copié dans le presse-papiers.', 'ok');
-  }, [audit, serverName, onNotify]);
+    onNotify(t.security.reportCopied, 'ok');
+  }, [audit, serverName, onNotify, t.security.reportCopied]);
 
   const runAudit = useCallback(async () => {
     setLoading(true);
@@ -102,7 +104,7 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
       <div className="view-scroll" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
         <div style={{ textAlign: 'center', color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
           <Loader2 size={26} color="var(--accent)" className="spin" />
-          <div>Audit de sécurité en cours sur {serverName} (ports, pare-feu, sshd, Fail2ban, auth, MAJ)...</div>
+          <div>{fmt(t.security.scanning, { server: serverName })}</div>
         </div>
       </div>
     );
@@ -156,12 +158,13 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
               ) : (
                 <ShieldAlert size={18} color={scoreColor} />
               )}
-              <span>Posture de sécurité — {serverName}</span>
+              <span>{fmt(t.security.postureTitle, { server: serverName })}</span>
             </div>
             <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
-              Dernier scan : {new Date(audit.timestamp).toLocaleTimeString('fr-FR')} ({audit.durationMs} ms) •{' '}
-              {exposedPorts.length} port(s) exposé(s) • {audit.failedLoginsCount} échec(s) SSH (48h) •{' '}
-              {audit.updates.securityCount} MAJ de sécurité
+              {t.security.lastScan}: {new Date(audit.timestamp).toLocaleTimeString()} ({audit.durationMs} ms) •{' '}
+              {fmt(t.security.exposedPortsCount, { count: exposedPorts.length })} •{' '}
+              {fmt(t.security.failedSshCount, { count: audit.failedLoginsCount })} •{' '}
+              {fmt(t.security.secUpdatesCount, { count: audit.updates.securityCount })}
             </div>
           </div>
         </div>
@@ -172,22 +175,22 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
             className="btn btn-ai"
             onClick={() =>
               onAskAi(
-                'Lance get_security_audit et donne-moi un plan d’action priorisé (avec commandes exactes à valider) pour renforcer la sécurité de ce serveur.'
+                'Run get_security_audit and give me a prioritized action plan (with exact commands to approve) to harden this server.'
               )
             }
           >
-            <Sparkles size={14} /> Analyser avec le Copilote IA
+            <Sparkles size={14} /> {t.security.analyzeAi}
           </button>
           <button
             type="button"
             className="btn"
             onClick={() => void handleCopyMarkdownReport()}
-            title="Copier le rapport complet d'audit au format Markdown"
+            title={t.security.mdReport}
           >
-            <Copy size={13} /> Rapport MD
+            <Copy size={13} /> {t.security.mdReport}
           </button>
           <button type="button" className="btn" disabled={loading} onClick={() => void runAudit()}>
-            <RefreshCw size={13} className={loading ? 'spin' : ''} /> Relancer l’audit
+            <RefreshCw size={13} className={loading ? 'spin' : ''} /> {t.security.reRunAudit}
           </button>
         </div>
       </div>
@@ -207,15 +210,15 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
           <div className="card-header" style={{ flexWrap: 'wrap', gap: 8 }}>
             <div className="card-title">
               <AlertTriangle size={15} color="var(--warn)" />
-              Points de vigilance & Recommandations ({visibleFindings.length}/{audit.findings.length})
+              {t.security.findingsTitle} ({visibleFindings.length}/{audit.findings.length})
             </div>
             <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
               {(
                 [
-                  ['all', `Tous (${audit.findings.length})`],
-                  ['crit', `Critiques (${critCount})`],
-                  ['warn', `Attention (${warnCount})`],
-                  ['other', 'Info / OK'],
+                  ['all', fmt(t.security.filterAll, { count: audit.findings.length })],
+                  ['crit', fmt(t.security.filterCrit, { count: critCount })],
+                  ['warn', fmt(t.security.filterWarn, { count: warnCount })],
+                  ['other', t.security.filterOther],
                 ] as const
               ).map(([key, label]) => (
                 <button

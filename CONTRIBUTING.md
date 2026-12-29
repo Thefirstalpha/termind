@@ -1,42 +1,48 @@
-# Contribuer à Termind
+# Contributing to Termind
 
-Merci de votre intérêt pour **Termind** ! Voici comment démarrer un environnement de développement local propre.
+Thank you for your interest in **Termind**! Here is how to set up a clean local development environment.
 
-## Prérequis
+## Prerequisites
 
-- **Node.js** 22+ (testé sur Node 24)
+- **Node.js** 22+ (tested on Node 24)
 - **pnpm** 10+
-- **Python 3** (uniquement pour vérifier la syntaxe de `resources/agent/termind-agent.py`)
+- **Python 3** (only needed to syntax-check `resources/agent/termind-agent.py`)
 
-## Installation & commandes utiles
+## Setup & Commands
 
 ```bash
 pnpm install
-pnpm dev          # Lance Vite (HMR) + Electron en mode développement
-pnpm typecheck    # Vérification TypeScript complète (renderer + main)
-pnpm build        # Build production Vite + bundles Electron (main & preload)
-pnpm start        # Build production + lancement de l'application desktop
+pnpm dev          # Start Vite (HMR) + Electron in development mode
+pnpm typecheck    # Full TypeScript check (renderer + Electron main)
+pnpm build        # Production Vite build + Electron main & preload bundles
+pnpm start        # Production build + launch desktop app
 ```
 
-## Structure du projet
+## Project Structure
 
 ```text
 termind/
 ├── resources/
-│   ├── agent/termind-agent.py      # Agent Linux léger (Python 3 stdlib, loopback 127.0.0.1:47291)
-│   └── icons/                      # Icônes de l'application (PNG / ICO)
+│   ├── agent/termind-agent.py      # Lightweight Linux agent (Python 3 stdlib, loopback 127.0.0.1:47291)
+│   └── icons/                      # App icons (SVG / PNG / ICO)
 ├── scripts/
-│   ├── build-electron.mjs          # Build esbuild du processus main & preload
-│   └── launch-electron.mjs         # Lanceur Electron sécurisé (nettoie ELECTRON_RUN_AS_NODE)
+│   ├── build-electron.mjs          # esbuild bundler for Electron main & preload
+│   └── launch-electron.mjs         # Safe Electron launcher (strips ELECTRON_RUN_AS_NODE)
 ├── src/
-│   ├── shared/                     # Types partagés & classifieur de sécurité IA
-│   ├── main/                       # Processus principal Electron (SSH, SFTP, Démo, Logs, IA, Store)
-│   └── renderer/                   # Interface React 19 + xterm.js + CodeMirror 6
-└── .github/workflows/ci.yml        # Pipeline CI GitHub Actions
+│   ├── shared/                     # Shared TypeScript types, env helpers & AI safety classifier
+│   ├── main/                       # Electron main process (SSH, SFTP, Demo, Logs, AI, Encrypted Store)
+│   └── renderer/                   # React 19 UI + xterm.js (WebGL) + CodeMirror 6 + i18n language packs
+└── .github/workflows/ci.yml        # GitHub Actions CI workflow
 ```
 
-## Avant d'ouvrir une Pull Request
+## Adding a New Language Pack
 
-1. Vérifiez que `pnpm typecheck` et `pnpm build` passent sans erreur.
-2. Si vous modifiez `resources/agent/termind-agent.py`, vérifiez avec `python -m py_compile resources/agent/termind-agent.py`.
-3. N'incluez jamais de clés SSH, fichiers `.env`, ou journaux `.jsonl` dans vos commits.
+1. Copy `src/renderer/i18n/locales/en.ts` to `src/renderer/i18n/locales/<code>.ts` (for example `es.ts` or `de.ts`).
+2. Translate the strings while keeping the `TranslationDict` type intact.
+3. Register the new pack in `LANGUAGE_PACKS` inside `src/renderer/i18n/index.tsx`.
+
+## Pull Request Checklist
+
+1. Ensure `pnpm typecheck` and `pnpm build` exit with code `0`.
+2. If you touch `resources/agent/termind-agent.py`, run `python -m py_compile resources/agent/termind-agent.py`.
+3. Never commit SSH keys, `.env` files, `secrets.json`, or `.jsonl` audit logs.

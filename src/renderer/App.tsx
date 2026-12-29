@@ -9,6 +9,7 @@ import {
   FileCode2,
   FolderTree,
   Gauge,
+  Globe,
   HardDrive,
   KeyRound,
   Layers,
@@ -64,6 +65,7 @@ import { ResizeHandle } from './components/Common/ResizeHandle';
 import { AgentModal } from './components/Modals/AgentModal';
 import { AiSettingsModal } from './components/Modals/AiSettingsModal';
 import { ConfirmDialog } from './components/Modals/ConfirmDialog';
+import { useI18n } from './i18n';
 import { formatRate } from './utils/format';
 
 type WorkspaceView = 'terminal' | 'dashboard' | 'processes' | 'services' | 'docker' | 'security';
@@ -127,6 +129,7 @@ function readStoredNumber(key: string, fallback: number, min: number, max: numbe
 }
 
 export const App: React.FC = () => {
+  const { locale, setLocale, t, packs, fmt } = useI18n();
   const [profiles, setProfiles] = useState<ServerProfile[]>([]);
   const [sessions, setSessions] = useState<ActiveSessionInfo[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -1115,15 +1118,15 @@ export const App: React.FC = () => {
               type="button"
               className={`tb-pill ${activeSession.telemetryMode === 'agent' ? 'agent-active' : ''}`}
               onClick={() => setAgentModalOpen(true)}
-              title="Gérer la supervision hybride (Sans agent SSH / Agent haute précision)"
+              title={t.titlebar.telemetryTitle}
             >
               <Zap size={12} />
               <span>
                 {activeSession.telemetryMode === 'agent'
-                  ? 'Agent 500ms'
+                  ? t.titlebar.agent500ms
                   : activeSession.telemetryMode === 'demo'
-                    ? 'Mode Démo'
-                    : 'SSH Sans Agent'}
+                    ? t.titlebar.demoMode
+                    : t.titlebar.agentlessSsh}
               </span>
             </button>
           )}
@@ -1135,10 +1138,10 @@ export const App: React.FC = () => {
               setMacroDrawerTab('macros');
               setMacroDrawerOpen(true);
             }}
-            title="Ouvrir la palette de Macros & Raccourcis de commandes (Ctrl+Shift+M)"
+            title={t.titlebar.macrosTitle}
           >
             <Zap size={12} color="var(--warn)" />
-            <span>Macros</span>
+            <span>{t.titlebar.macros}</span>
           </button>
 
           <button
@@ -1148,10 +1151,10 @@ export const App: React.FC = () => {
               setMacroDrawerTab('secrets');
               setMacroDrawerOpen(true);
             }}
-            title="Ouvrir le Coffre de mots de passe terminal chiffré (Ctrl+Shift+P)"
+            title={t.titlebar.vaultTitle}
           >
             <KeyRound size={12} color="var(--accent)" />
-            <span>Coffre</span>
+            <span>{t.titlebar.vault}</span>
           </button>
 
           <button
@@ -1168,10 +1171,10 @@ export const App: React.FC = () => {
                 return !v;
               });
             }}
-            title="Ouvrir les Journaux & Audit complets non tronqués (Ctrl+Shift+L)"
+            title={t.titlebar.logsTitle}
           >
             <ScrollText size={12} />
-            <span>Journaux</span>
+            <span>{t.titlebar.logs}</span>
             {unreadErrors > 0 && (
               <span className="badge badge-crit" style={{ padding: '0 5px', fontSize: 10 }}>
                 {unreadErrors}
@@ -1183,10 +1186,10 @@ export const App: React.FC = () => {
             type="button"
             className={`tb-pill ${aiOpen ? 'ai-active' : ''}`}
             onClick={() => setAiOpen((v) => !v)}
-            title="Afficher / masquer le Copilote IA (Ctrl+Shift+A)"
+            title={t.titlebar.aiCopilotTitle}
           >
             <Sparkles size={12} />
-            <span>Copilote IA</span>
+            <span>{t.titlebar.aiCopilot}</span>
             {pendingApprovalsCount > 0 && (
               <span className="badge badge-warn" style={{ padding: '0 5px', fontSize: 10 }}>
                 {pendingApprovalsCount}
@@ -1196,10 +1199,28 @@ export const App: React.FC = () => {
 
           <button
             type="button"
+            className="tb-pill"
+            style={{ padding: '0 7px' }}
+            onClick={() => {
+              const idx = packs.findIndex((p) => p.code === locale);
+              const next = packs[(idx + 1) % packs.length];
+              setLocale(next.code);
+            }}
+            title={`${t.titlebar.switchLanguage} (${packs.map((p) => p.shortLabel).join(' / ')})`}
+            aria-label={t.titlebar.switchLanguage}
+          >
+            <Globe size={12} color="var(--text-secondary)" />
+            <span className="mono" style={{ fontSize: 10.5, fontWeight: 600 }}>
+              {locale.toUpperCase()}
+            </span>
+          </button>
+
+          <button
+            type="button"
             className="icon-btn"
             onClick={() => setAiSettingsOpen(true)}
-            title="Paramètres IA (OpenAI, Claude, Gemini, Ollama)"
-            aria-label="Paramètres IA"
+            title={t.titlebar.aiSettingsTitle}
+            aria-label={t.titlebar.aiSettingsTitle}
           >
             <Settings2 size={14} />
           </button>
@@ -1318,9 +1339,9 @@ export const App: React.FC = () => {
                     style={{ display: 'block', borderRadius: 11 }}
                   />
                   <div>
-                    <h1 style={{ margin: 0, fontSize: 20 }}>Bienvenue sur Termind</h1>
+                    <h1 style={{ margin: 0, fontSize: 20 }}>{t.welcome.title}</h1>
                     <p style={{ margin: '2px 0 0', color: 'var(--text-secondary)', fontSize: 13 }}>
-                      Cockpit d’administration Linux tout-en-un : Terminal SSH, SFTP, Monitoring temps réel et Copilote IA.
+                      {t.welcome.subtitle}
                     </p>
                   </div>
                 </div>
@@ -1329,36 +1350,36 @@ export const App: React.FC = () => {
                   <div className="feature-tile">
                     <TerminalIcon size={17} color="var(--accent)" style={{ flexShrink: 0, marginTop: 2 }} />
                     <div>
-                      <strong style={{ fontSize: 12.5 }}>Terminal & SFTP synchronisés</strong>
+                      <strong style={{ fontSize: 12.5 }}>{t.welcome.featTerminalTitle}</strong>
                       <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
-                        Multi-onglets xterm.js, explorateur SFTP façon MobaXterm et éditeur CodeMirror intégré.
+                        {t.welcome.featTerminalDesc}
                       </div>
                     </div>
                   </div>
                   <div className="feature-tile">
                     <Gauge size={17} color="var(--ok)" style={{ flexShrink: 0, marginTop: 2 }} />
                     <div>
-                      <strong style={{ fontSize: 12.5 }}>Supervision hybride</strong>
+                      <strong style={{ fontSize: 12.5 }}>{t.welcome.featMonitorTitle}</strong>
                       <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
-                        Sans agent via SSH dès la connexion, ou agent léger 500ms déployable en 1 clic.
+                        {t.welcome.featMonitorDesc}
                       </div>
                     </div>
                   </div>
                   <div className="feature-tile">
                     <HardDrive size={17} color="var(--warn)" style={{ flexShrink: 0, marginTop: 2 }} />
                     <div>
-                      <strong style={{ fontSize: 12.5 }}>Processus, Systemd & Docker</strong>
+                      <strong style={{ fontSize: 12.5 }}>{t.welcome.featAdminTitle}</strong>
                       <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
-                        Kill, start/stop/restart, journaux journalctl et shell conteneur en un clic.
+                        {t.welcome.featAdminDesc}
                       </div>
                     </div>
                   </div>
                   <div className="feature-tile">
                     <Bot size={17} color="var(--ai-accent)" style={{ flexShrink: 0, marginTop: 2 }} />
                     <div>
-                      <strong style={{ fontSize: 12.5 }}>Copilote IA sécurisé</strong>
+                      <strong style={{ fontSize: 12.5 }}>{t.welcome.featAiTitle}</strong>
                       <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
-                        Ollama, OpenAI, Claude & Gemini avec diagnostic auto et validation humaine des actions.
+                        {t.welcome.featAiDesc}
                       </div>
                     </div>
                   </div>
@@ -1372,7 +1393,7 @@ export const App: React.FC = () => {
                       disabled={connectingProfileId !== null}
                       onClick={() => void handleConnectProfile(demoProfile)}
                     >
-                      <Sparkles size={14} /> Explorer le serveur Démo interactif
+                      <Sparkles size={14} /> {t.welcome.btnDemo}
                     </button>
                   )}
                   <button
@@ -1383,14 +1404,14 @@ export const App: React.FC = () => {
                       setProfileModalOpen(true);
                     }}
                   >
-                    <Server size={14} /> Connecter mon serveur Linux (SSH)
+                    <Server size={14} /> {t.welcome.btnAddSsh}
                   </button>
                   <button
                     type="button"
                     className="btn"
                     onClick={() => setAiSettingsOpen(true)}
                   >
-                    <Settings2 size={14} /> Configurer le moteur IA
+                    <Settings2 size={14} /> {t.welcome.btnConfigAi}
                   </button>
                 </div>
               </div>
@@ -1402,12 +1423,12 @@ export const App: React.FC = () => {
                 <nav className="nav-pills" aria-label="Vues du serveur actif">
                   {(
                     [
-                      ['terminal', 'Terminal & SFTP', TerminalIcon],
-                      ['dashboard', 'Tableau de bord', Gauge],
-                      ['processes', 'Processus', Cpu],
-                      ['services', 'Systemd', ListChecks],
-                      ['docker', 'Docker', Box],
-                      ['security', 'Sécurité', ShieldCheck],
+                      ['terminal', t.nav.terminal, TerminalIcon],
+                      ['dashboard', t.nav.dashboard, Gauge],
+                      ['processes', t.nav.processes, Cpu],
+                      ['services', t.nav.services, ListChecks],
+                      ['docker', t.nav.docker, Box],
+                      ['security', t.nav.security, ShieldCheck],
                     ] as const
                   ).map(([key, label, Icon]) => (
                     <button
@@ -1646,9 +1667,9 @@ export const App: React.FC = () => {
                               className={`btn btn-sm ${validRightSplit ? 'btn-primary' : ''}`}
                               style={{ height: 24, padding: '0 8px', fontSize: 11 }}
                               onClick={() => void handleToggleSplit()}
-                              title="Afficher 2 terminaux côte à côte (même sur 2 serveurs différents)"
+                              title={t.terminal.splitTitle}
                             >
-                              <Columns2 size={12} /> {validRightSplit ? 'Split actif' : 'Split'}
+                              <Columns2 size={12} /> {validRightSplit ? t.terminal.splitActive : t.terminal.split}
                             </button>
                             <button
                               type="button"
@@ -1658,9 +1679,9 @@ export const App: React.FC = () => {
                                 setMacroDrawerTab('macros');
                                 setMacroDrawerOpen(true);
                               }}
-                              title="Macros & Raccourcis (Ctrl+Shift+M)"
+                              title={t.titlebar.macrosTitle}
                             >
-                              <Zap size={11} color="var(--warn)" /> Macros
+                              <Zap size={11} color="var(--warn)" /> {t.terminal.macros}
                             </button>
                             <button
                               type="button"
@@ -1670,9 +1691,9 @@ export const App: React.FC = () => {
                                 setMacroDrawerTab('secrets');
                                 setMacroDrawerOpen(true);
                               }}
-                              title="Coffre de mots de passe terminal (Ctrl+Shift+P)"
+                              title={t.titlebar.vaultTitle}
                             >
-                              <KeyRound size={11} color="var(--accent)" /> Coffre
+                              <KeyRound size={11} color="var(--accent)" /> {t.terminal.vault}
                             </button>
                             <button
                               type="button"
@@ -2155,18 +2176,18 @@ export const App: React.FC = () => {
       <ConfirmDialog
         open={deleteSecretTarget !== null}
         danger
-        title="Supprimer le mot de passe"
+        title={t.dialogs.deleteSecretTitle}
         message={
           deleteSecretTarget
-            ? `Supprimer définitivement "${deleteSecretTarget.name}" du coffre chiffré ?`
+            ? fmt(t.dialogs.deleteSecretMsg, { name: deleteSecretTarget.name })
             : ''
         }
-        confirmLabel="Supprimer"
+        confirmLabel={t.common.delete}
         onConfirm={async () => {
           if (!deleteSecretTarget) return;
           await window.termind.deleteTerminalSecret(deleteSecretTarget.id);
           setTerminalSecrets((prev) => prev.filter((s) => s.id !== deleteSecretTarget.id));
-          notify(`Mot de passe supprimé : ${deleteSecretTarget.name}`, 'info');
+          notify(`${t.dialogs.deleteSecretTitle}: ${deleteSecretTarget.name}`, 'info');
           setDeleteSecretTarget(null);
         }}
         onCancel={() => setDeleteSecretTarget(null)}

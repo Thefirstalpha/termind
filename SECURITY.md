@@ -1,17 +1,17 @@
-# Politique de sécurité — Termind
+# Security Policy — Termind
 
-## Architecture de sécurité intégrée
+## Built-in Security Architecture
 
-Termind est conçu pour administrer des serveurs Linux de production avec un niveau de protection élevé par défaut :
+Termind is designed for managing production Linux servers with strong local and operational safeguards by default:
 
-1. **Isolation Electron stricte** : `contextIsolation: true`, `nodeIntegration: false`, exposition exclusive via `contextBridge` (`src/main/preload.ts`).
-2. **Stockage local chiffré des secrets** : les mots de passe SSH, passphrases de clés privées et clés API IA sont chiffrés localement à l'aide d'Electron `safeStorage` (Windows DPAPI / macOS Keychain / Linux Secret Service) dans `%APPDATA%/termind/termind-data/secrets.json` (jamais enregistrés dans le dépôt).
-3. **Agent de télémétrie sans port exposé** : le démon optionnel `resources/agent/termind-agent.py` écoute **exclusivement** sur `127.0.0.1:47291` et est interrogé via un tunnel SSH chiffré (`forwardOut`). Aucune règle pare-feu entrante n'est requise.
-4. **Garde-fous du Copilote IA (`src/shared/safety.ts`)** :
-   - **Mode Hybride (défaut)** : les outils lecture seule s'exécutent librement pour diagnostiquer ; toute commande ou écriture modifiant le serveur exige une approbation humaine explicite (avec édition possible de la commande avant exécution).
-   - **Garde-fou critique permanent** : même en mode Autopilote, les commandes destructrices critiques (`rm -rf /`, `mkfs`, `dd of=/dev/...`, `reboot`/`shutdown`, désactivation pare-feu, écriture dans `/etc/shadow`, `/etc/sudoers`, `/etc/ssh/sshd_config`) requièrent **toujours** une confirmation manuelle.
-5. **Audit & masquage dans les journaux** : les clés privées PEM, tokens Bearer et clés API sont automatiquement masqués avant écriture dans les journaux `.jsonl`, et la saisie après un prompt `password:` / `passphrase:` n'est pas enregistrée dans la trace du terminal.
+1. **Strict Electron Isolation**: `contextIsolation: true`, `nodeIntegration: false`, with all main-process capabilities exposed exclusively through `contextBridge` (`src/main/preload.ts`).
+2. **Encrypted Local Secret Storage**: SSH passwords, private key passphrases, AI API keys, and Terminal Password Vault entries are encrypted locally using Electron `safeStorage` (Windows DPAPI / macOS Keychain / Linux Secret Service) inside `%APPDATA%/termind/termind-data/secrets.json` (never committed to the repository). Vault secrets are decrypted only in the main process and injected directly into the PTY or `sudo -S` stdin without ever reaching the renderer or audit logs.
+3. **Zero-Exposed-Port Telemetry Agent**: the optional lightweight daemon `resources/agent/termind-agent.py` binds **exclusively** to `127.0.0.1:47291` and is queried over an encrypted SSH loopback tunnel (`forwardOut`). No inbound firewall ports need to be opened.
+4. **AI Copilot Safety Guardrails (`src/shared/safety.ts`)**:
+   - **Hybrid Mode (default)**: read-only diagnostic tools run automatically; any command or file write modifying the server requires explicit human approval (with inline command editing, optional `sudo`, and `No limit` timeout control).
+   - **Permanent Critical Guardrail**: even in Autopilot mode, destructive or high-impact actions (`rm -rf /`, `mkfs`, `dd of=/dev/...`, `reboot`/`shutdown`, disabling the firewall, modifying `/etc/shadow`, `/etc/sudoers`, or `/etc/ssh/sshd_config`) **always** require manual confirmation.
+5. **Audit Log Redaction**: PEM private keys, Bearer tokens, and API keys are automatically redacted before writing to `.jsonl` audit files, and keystrokes entered after `password:` / `passphrase:` prompts are omitted from terminal command logs.
 
-## Signaler une vulnérabilité
+## Reporting a Vulnerability
 
-Si vous découvrez une faille de sécurité, merci de **ne pas ouvrir d'issue publique** contenant un exploit reproductible. Utilisez les **GitHub Security Advisories** (onglet *Security → Report a vulnerability*) ou contactez directement le mainteneur du dépôt.
+If you discover a security vulnerability, please **do not open a public issue** with a reproducible exploit. Use **GitHub Security Advisories** (*Security → Report a vulnerability*) or contact the repository maintainer directly.

@@ -1,7 +1,7 @@
 {
   "name": "termind",
   "version": "1.0.0",
-  "description": "Termind — Cockpit d'administration serveur Linux : Terminal SSH, SFTP, Monitoring temps réel, Audit Sécurité, Journaux complets et Copilote IA",
+  "description": "Termind — All-in-one Linux server administration cockpit: GPU SSH Terminal, synced SFTP, Real-time Monitoring, Security Audit, Audit Logs & AI Copilot",
   "license": "MIT",
   "author": "Thefirstalpha",
   "keywords": [

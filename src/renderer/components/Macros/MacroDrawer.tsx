@@ -18,6 +18,7 @@ import type {
   ServerProfile,
   TerminalSecret,
 } from '../../../shared/types';
+import { useI18n } from '../../i18n';
 
 interface MacroDrawerProps {
   open: boolean;
@@ -58,6 +59,7 @@ export const MacroDrawer: React.FC<MacroDrawerProps> = ({
   onEditSecret,
   onDeleteSecret,
 }) => {
+  const { t } = useI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const [tab, setTab] = useState<'macros' | 'secrets'>(initialTab);
@@ -149,19 +151,19 @@ export const MacroDrawer: React.FC<MacroDrawerProps> = ({
           ) : (
             <KeyRound size={16} color="var(--ok)" aria-hidden="true" />
           )}
-          Macros & Coffre de mots de passe
+          {t.macros.tabMacros} & {t.macros.tabSecrets}
         </h1>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           {tab === 'macros' ? (
             <button type="button" className="btn btn-sm btn-primary" onClick={onCreateMacro}>
-              <Plus size={13} /> Nouvelle macro
+              <Plus size={13} /> {t.macros.newMacro}
             </button>
           ) : (
             <button type="button" className="btn btn-sm btn-ok" onClick={onCreateSecret}>
-              <Plus size={13} /> Nouveau mot de passe
+              <Plus size={13} /> {t.macros.newSecret}
             </button>
           )}
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Fermer">
+          <button type="button" className="icon-btn" onClick={onClose} aria-label={t.common.close}>
             <X size={15} />
           </button>
         </div>
@@ -188,7 +190,7 @@ export const MacroDrawer: React.FC<MacroDrawerProps> = ({
               setCategoryFilter('all');
             }}
           >
-            <Zap size={13} /> Macros ({macros.length})
+            <Zap size={13} /> {t.macros.tabMacros} ({macros.length})
             <span className="badge badge-muted mono" style={{ fontSize: 9.5, padding: '0 4px' }}>
               Ctrl+Shift+M
             </span>
@@ -201,7 +203,7 @@ export const MacroDrawer: React.FC<MacroDrawerProps> = ({
               setCategoryFilter('all');
             }}
           >
-            <KeyRound size={13} /> Mots de passe ({secrets.length})
+            <KeyRound size={13} /> {t.macros.tabSecrets} ({secrets.length})
             <span className="badge badge-muted mono" style={{ fontSize: 9.5, padding: '0 4px' }}>
               Ctrl+Shift+P
             </span>

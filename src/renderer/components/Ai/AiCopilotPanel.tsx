@@ -32,6 +32,7 @@ import type {
   AiToolCallRecord,
 } from '../../../shared/types';
 import { formatDateShort } from '../../utils/format';
+import { useI18n } from '../../i18n';
 import { AiMarkdown } from './AiMarkdown';
 
 interface AiCopilotPanelProps {
@@ -98,6 +99,7 @@ function useElapsedMs(startedAt?: number, active = false): number {
 }
 
 const AiPhaseBanner: React.FC<{ msg: AiMessage }> = ({ msg }) => {
+  const { t } = useI18n();
   const elapsed = useElapsedMs(msg.phaseStartedAt, Boolean(msg.isStreaming));
   const phase = msg.phase ?? 'thinking';
 
@@ -109,10 +111,10 @@ const AiPhaseBanner: React.FC<{ msg: AiMessage }> = ({ msg }) => {
         </div>
         <div style={{ minInlineSize: 0, flex: 1 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            <span className="ai-phase-title">Exécution sur le serveur</span>
+            <span className="ai-phase-title">{t.ai.phaseTool}</span>
             {msg.currentStep && msg.maxSteps && (
               <span className="badge badge-info num" style={{ fontSize: 10, padding: '0 5px' }}>
-                Étape {msg.currentStep}/{msg.maxSteps}
+                {t.ai.step} {msg.currentStep}/{msg.maxSteps}
               </span>
             )}
             <span className="ai-live-dot" />
@@ -138,10 +140,10 @@ const AiPhaseBanner: React.FC<{ msg: AiMessage }> = ({ msg }) => {
         </div>
         <div style={{ minInlineSize: 0, flex: 1 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span className="ai-phase-title">En attente de votre validation</span>
+            <span className="ai-phase-title">{t.ai.phaseApproval}</span>
           </div>
           <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-            Approuvez, modifiez ou refusez l’action proposée ci-dessus pour poursuivre.
+            {t.ai.phaseApprovalSub}
           </div>
         </div>
       </div>
@@ -155,10 +157,10 @@ const AiPhaseBanner: React.FC<{ msg: AiMessage }> = ({ msg }) => {
       </div>
       <div style={{ minInlineSize: 0, flex: 1 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-          <span className="ai-phase-title">Réflexion du modèle IA</span>
+          <span className="ai-phase-title">{t.ai.phaseThinking}</span>
           {msg.currentStep && msg.maxSteps && (
             <span className="badge badge-ai num" style={{ fontSize: 10, padding: '0 5px' }}>
-              Étape {msg.currentStep}/{msg.maxSteps}
+              {t.ai.step} {msg.currentStep}/{msg.maxSteps}
             </span>
           )}
           <Loader2 size={11} className="spin" color="var(--ai-accent)" />
@@ -188,6 +190,7 @@ const ToolCallCard: React.FC<{
     options?: { useSudo?: boolean; sudoPassword?: string; noTimeout?: boolean }
   ) => void;
 }> = ({ tc, runId, onKillTool, onResolveApproval }) => {
+  const { t } = useI18n();
   const isRunning = tc.status === 'running';
   const [expanded, setExpanded] = useState(
     tc.status === 'pending_approval' || tc.status === 'running'
@@ -284,10 +287,10 @@ const ToolCallCard: React.FC<{
             }`}
           >
             {tc.riskLevel === 'critical'
-              ? 'Critique'
+              ? t.ai.riskCritical
               : tc.riskLevel === 'moderate'
-                ? 'Action'
-                : 'Lecture'}
+                ? t.ai.riskAction
+                : t.ai.riskRead}
           </span>
         </div>
       </button>
@@ -307,14 +310,14 @@ const ToolCallCard: React.FC<{
               >
                 <AlertTriangle size={13} />
                 <span>
-                  {isCritical ? 'ACTION CRITIQUE — ' : 'Validation requise : '}
-                  {tc.riskReason || 'Action modifiant le serveur'}
+                  {isCritical ? t.ai.approvalCriticalPrefix : t.ai.approvalRequiredPrefix}
+                  {tc.riskReason || t.ai.approvalDefaultReason}
                 </span>
               </div>
 
               {isShellTool ? (
                 <div className="field">
-                  <label htmlFor={`cmd-${tc.id}`}>Commande à exécuter (modifiable)</label>
+                  <label htmlFor={`cmd-${tc.id}`}>{t.ai.editableCommandLabel}</label>
                   <textarea
                     id={`cmd-${tc.id}`}
                     className="input-box mono"
@@ -394,9 +397,7 @@ const ToolCallCard: React.FC<{
                     checked={noTimeout}
                     onChange={(e) => setNoTimeout(e.target.checked)}
                   />
-                  <span>
-                    Sans limite de temps (<strong>No limit</strong> — désactive le timeout 60s)
-                  </span>
+                  <span>{t.ai.noLimitLabel}</span>
                 </label>
               )}
 
@@ -417,7 +418,7 @@ const ToolCallCard: React.FC<{
                     checked={useSudoWrite}
                     onChange={(e) => setUseSudoWrite(e.target.checked)}
                   />
-                  <span>Autoriser l’écriture avec <strong>sudo</strong> (root)</span>
+                  <span>{t.ai.sudoWriteLabel}</span>
                 </label>
               )}
 
@@ -425,14 +426,14 @@ const ToolCallCard: React.FC<{
                 (isShellTool && /\bsudo\b/.test(editedCmd))) && (
                 <div className="field" style={{ gap: 3 }}>
                   <label htmlFor={`sudo-${tc.id}`} style={{ fontSize: 11 }}>
-                    Mot de passe sudo (optionnel — utilise le Coffre / NOPASSWD si vide)
+                    {t.ai.sudoPasswordLabel}
                   </label>
                   <input
                     id={`sudo-${tc.id}`}
                     type="password"
                     className="input-box mono"
                     style={{ height: 28, fontSize: 11.5 }}
-                    placeholder="Laisser vide pour utiliser le Coffre (Ctrl+Shift+P) ou sudo sans mot de passe"
+                    placeholder={t.ai.sudoPasswordPlaceholder}
                     value={sudoPassword}
                     onChange={(e) => setSudoPassword(e.target.value)}
                     autoComplete="off"
@@ -450,7 +451,7 @@ const ToolCallCard: React.FC<{
                     if (runId) onResolveApproval(runId, tc.id, false);
                   }}
                 >
-                  <X size={12} /> Refuser
+                  <X size={12} /> {t.ai.reject}
                 </button>
                 <button
                   type="button"
@@ -473,7 +474,7 @@ const ToolCallCard: React.FC<{
                     );
                   }}
                 >
-                  <Check size={12} /> {tc.name === 'write_file' && useSudoWrite ? 'Approuver (sudo)' : 'Approuver & Exécuter'}
+                  <Check size={12} /> {tc.name === 'write_file' && useSudoWrite ? t.ai.approveSudo : t.ai.approveRun}
                 </button>
               </div>
             </>
@@ -514,7 +515,7 @@ const ToolCallCard: React.FC<{
               }}
             >
               <Loader2 size={11} className="spin" color="var(--accent)" />
-              <span>En attente du retour de la commande sur le serveur...</span>
+              <span>{t.ai.waitingOutput}</span>
             </div>
           )}
 
@@ -542,17 +543,15 @@ const ToolCallCard: React.FC<{
           {isRunning && runId && (
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
               <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                {tc.noTimeout
-                  ? 'Mode sans limite actif — utilisez Kill si la commande se bloque.'
-                  : 'Timeout par défaut : 60 s'}
+                {tc.noTimeout ? t.ai.noLimitHint : t.ai.defaultTimeoutHint}
               </span>
               <button
                 type="button"
                 className="btn btn-sm btn-danger"
                 onClick={() => onKillTool(runId, tc.id)}
-                title="Tuer uniquement cette commande en cours (l'agent IA recevra la sortie partielle et continuera)"
+                title={t.ai.killCommandTitle}
               >
-                <Square size={10} fill="currentColor" /> Kill commande
+                <Square size={10} fill="currentColor" /> {t.ai.killCommand}
               </button>
             </div>
           )}
@@ -593,6 +592,7 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
   onInsertInTerminal,
   onClose,
 }) => {
+  const { t, fmt } = useI18n();
   const [input, setInput] = useState('');
   const [sessionsOpen, setSessionsOpen] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -848,12 +848,12 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
           </div>
         )}
 
-        <div className="ai-mode-bar" role="group" aria-label="Niveau d'autonomie IA">
+        <div className="ai-mode-bar" role="group" aria-label="AI autonomy level">
           {(
             [
-              ['hybrid', 'Hybride', 'Lecture auto, actions validées'],
-              ['strict', 'Strict', 'Validation sur chaque outil'],
-              ['autopilot', 'Autopilote', 'Auto sauf commandes critiques'],
+              ['hybrid', t.ai.modeHybrid, t.ai.modeHybridTip],
+              ['strict', t.ai.modeStrict, t.ai.modeStrictTip],
+              ['autopilot', t.ai.modeAutopilot, t.ai.modeAutopilotTip],
             ] as const
           ).map(([mode, lbl, tip]) => (
             <button
@@ -875,13 +875,11 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
             <div className="card" style={{ padding: 12, gap: 6 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
                 <Bot size={16} color="var(--ai-accent)" />
-                <strong style={{ fontSize: 12.5 }}>Pilote serveur actif sur {serverName}</strong>
+                <strong style={{ fontSize: 12.5 }}>{t.ai.activePilotOn} {serverName}</strong>
               </div>
               <p style={{ margin: 0, fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                Demandez-moi de diagnostiquer des pannes, inspecter des logs, gérer systemd/Docker ou
-                corriger des fichiers de configuration.
-                {config.autonomyMode === 'hybrid' &&
-                  ' En mode Hybride, je diagnostique librement et vous valide chaque modification.'}
+                {t.ai.emptyIntro}
+                {config.autonomyMode === 'hybrid' && t.ai.emptyHybridNote}
               </p>
               <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                 CWD : {currentCwd}
@@ -889,7 +887,7 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
             </div>
 
             <div className="quick-chips">
-              {QUICK_PROMPTS.map((q) => (
+              {t.ai.quickPrompts.map((q) => (
                 <button
                   key={q}
                   type="button"
@@ -928,7 +926,7 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
                     <details className="ai-thinking-details">
                       <summary>
                         <Brain size={11} color="var(--ai-accent)" />
-                        <span>Raisonnement du modèle</span>
+                        <span>{t.ai.reasoningDisclosure}</span>
                       </summary>
                       <div className="ai-thinking-body">{msg.thinkingSummary}</div>
                     </details>
@@ -959,7 +957,7 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
                           }}
                         >
                           <span style={{ fontSize: 11.5, color: 'var(--warn)' }}>
-                            Limite d’étapes atteinte — l’agent peut continuer
+                            {t.ai.maxStepsBanner}
                           </span>
                           {isLastMessage && (
                             <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
@@ -968,16 +966,14 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
                                 className="btn btn-sm btn-ai"
                                 disabled={isRunning}
                                 onClick={() => onContinueMaxSteps(10)}
-                                title="Autoriser 10 étapes supplémentaires pour terminer la tâche"
                               >
-                                <Play size={11} /> +10 étapes
+                                <Play size={11} /> {t.ai.plus10Steps}
                               </button>
                               <button
                                 type="button"
                                 className="btn btn-sm"
                                 disabled={isRunning}
                                 onClick={() => onContinueMaxSteps(25)}
-                                title="Autoriser 25 étapes supplémentaires pour les tâches longues"
                               >
                                 +25
                               </button>
@@ -1000,7 +996,7 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
                           }}
                         >
                           <span style={{ fontSize: 11.5, color: 'var(--crit)' }}>
-                            Trace complète disponible dans les journaux
+                            {t.ai.errorTraceHint}
                           </span>
                           <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
                             {isLastMessage && (
@@ -1009,16 +1005,15 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
                                 className="btn btn-sm btn-ai"
                                 disabled={isRunning}
                                 onClick={onRetry}
-                                title="Relancer la dernière requête IA sans ré-exécuter les outils déjà terminés"
                               >
-                                <RotateCcw size={12} /> Réessayer
+                                <RotateCcw size={12} /> {t.ai.retry}
                               </button>
                             )}
                             <button type="button" className="btn btn-sm" onClick={onOpenLogs}>
-                              Voir logs
+                              {t.ai.viewLogs}
                             </button>
                             <button type="button" className="btn btn-sm" onClick={onOpenSettings}>
-                              Configurer IA
+                              {t.ai.configureAi}
                             </button>
                           </div>
                         </div>
@@ -1036,7 +1031,7 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
       <div className="ai-composer">
         <textarea
           className="ai-textarea"
-          placeholder={`Piloter ${serverName}... (Entrée pour envoyer, Maj+Entrée pour nouvelle ligne)`}
+          placeholder={fmt(t.ai.composerPlaceholder, { server: serverName })}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
@@ -1049,14 +1044,14 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
           <span style={{ fontSize: 11, color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
             {(() => {
-              if (!isRunning) return 'Ctrl+Shift+A pour masquer';
+              if (!isRunning) return t.ai.statusIdleHint;
               const last = messages[messages.length - 1];
               const p = last?.phase;
               if (p === 'executing_tool') {
                 return (
                   <>
                     <TerminalIcon size={11} color="var(--accent)" />
-                    <span style={{ color: 'var(--accent)' }}>Commande en cours sur le serveur...</span>
+                    <span style={{ color: 'var(--accent)' }}>{t.ai.statusRunningTool}</span>
                   </>
                 );
               }
@@ -1064,14 +1059,14 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
                 return (
                   <>
                     <ShieldAlert size={11} color="var(--warn)" />
-                    <span style={{ color: 'var(--warn)' }}>En attente de validation...</span>
+                    <span style={{ color: 'var(--warn)' }}>{t.ai.statusWaitingApproval}</span>
                   </>
                 );
               }
               return (
                 <>
                   <Loader2 size={11} className="spin" color="var(--ai-accent)" />
-                  <span style={{ color: '#c7d2fe' }}>Réflexion IA...</span>
+                  <span style={{ color: '#c7d2fe' }}>{t.ai.statusThinking}</span>
                 </>
               );
             })()}
@@ -1081,10 +1076,10 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
               type="button"
               className="btn btn-sm btn-danger"
               onClick={() => onAbortRun(activeRunId)}
-              title="Interrompre immédiatement la requête IA en cours"
+              title={t.ai.stopTitle}
             >
               <Square size={11} fill="currentColor" />
-              Arrêter
+              {t.ai.stop}
             </button>
           ) : (
             <button
@@ -1094,7 +1089,7 @@ export const AiCopilotPanel: React.FC<AiCopilotPanelProps> = ({
               onClick={submit}
             >
               <Send size={13} />
-              Envoyer
+              {t.ai.send}
             </button>
           )}
         </div>

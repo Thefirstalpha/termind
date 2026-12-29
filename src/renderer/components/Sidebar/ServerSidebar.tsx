@@ -20,6 +20,7 @@ import type {
   SystemMetricsSnapshot,
 } from '../../../shared/types';
 import { formatUptime } from '../../utils/format';
+import { useI18n } from '../../i18n';
 
 interface ServerSidebarProps {
   profiles: ServerProfile[];
@@ -54,6 +55,7 @@ export const ServerSidebar: React.FC<ServerSidebarProps> = ({
   onEditProfile,
   onDeleteProfile,
 }) => {
+  const { t } = useI18n();
   const [collapsed, setCollapsed] = useState(false);
   const toggleCollapsed = (next: boolean) => {
     setCollapsed(next);
@@ -167,14 +169,14 @@ export const ServerSidebar: React.FC<ServerSidebarProps> = ({
       aria-label="Gestionnaire de connexions SSH"
     >
       <div className="sidebar-header">
-        <span className="sidebar-title">Serveurs SSH ({profiles.length})</span>
+        <span className="sidebar-title">{t.sidebar.servers} ({profiles.length})</span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
           <button
             type="button"
             className="icon-btn"
             onClick={onOpenSshConfig}
-            title="Ouvrir & synchroniser ~/.ssh/config"
-            aria-label="Configurer ~/.ssh/config"
+            title={t.sidebar.sshConfigTitle}
+            aria-label={t.sidebar.sshConfigTitle}
           >
             <KeyRound size={14} color="var(--accent)" />
           </button>
@@ -182,9 +184,9 @@ export const ServerSidebar: React.FC<ServerSidebarProps> = ({
             type="button"
             className="btn btn-sm btn-primary"
             onClick={onNewProfile}
-            title="Ajouter un serveur SSH"
+            title={t.sidebar.newServerTitle}
           >
-            <Plus size={13} /> Ajouter
+            <Plus size={13} /> {t.common.new}
           </button>
           <button
             type="button"
