@@ -63,7 +63,7 @@ import { AiCopilotPanel } from './components/Ai/AiCopilotPanel';
 import { MacroDrawer } from './components/Macros/MacroDrawer';
 import { MacroModal } from './components/Macros/MacroModal';
 import { SecretModal } from './components/Macros/SecretModal';
-import { QuickActionPopover } from './components/Macros/QuickActionPopover';
+import { QuickActionPopover, type PopoverAnchorPos } from './components/Macros/QuickActionPopover';
 import { ProfileModal } from './components/Modals/ProfileModal';
 import { SshConfigModal } from './components/Modals/SshConfigModal';
 import { OnboardingModal } from './components/Modals/OnboardingModal';
@@ -203,6 +203,53 @@ export const App: React.FC = () => {
   const [macroDrawerTab, setMacroDrawerTab] = useState<'macros' | 'secrets'>('macros');
   const [quickPopoverOpen, setQuickPopoverOpen] = useState(false);
   const [quickPopoverMode, setQuickPopoverMode] = useState<'macros' | 'secrets'>('macros');
+  const [quickPopoverPos, setQuickPopoverPos] = useState<PopoverAnchorPos | null>(null);
+
+  const computeTerminalCursorAnchor = useCallback((): PopoverAnchorPos | null => {
+    const activeEl = document.activeElement as HTMLElement | null;
+    let textarea: HTMLElement | null =
+      activeEl && activeEl.classList.contains('xterm-helper-textarea') ? activeEl : null;
+
+    if (!textarea) {
+      const candidates = document.querySelectorAll<HTMLElement>(
+        '.terminal-instance .xterm-helper-textarea'
+      );
+      for (const el of candidates) {
+        const container = el.closest('.terminal-instance') as HTMLElement | null;
+        if (container && container.offsetParent !== null) {
+          textarea = el;
+          break;
+        }
+      }
+    }
+    if (!textarea) return null;
+
+    const rect = textarea.getBoundingClientRect();
+    if (rect.left === 0 && rect.top === 0) return null;
+
+    const popW = 390;
+    const estH = 350;
+    const left = Math.max(12, Math.min(rect.left, window.innerWidth - popW - 12));
+    const spaceBelow = window.innerHeight - rect.bottom;
+
+    if (spaceBelow < estH && rect.top > estH) {
+      return { left, bottom: Math.max(12, window.innerHeight - rect.top + 6) };
+    }
+    return { left, top: Math.max(46, Math.min(rect.bottom + 6, window.innerHeight - 160)) };
+  }, []);
+
+  const openQuickPopover = useCallback(
+    (mode: 'macros' | 'secrets', toggleIfSame = true) => {
+      if (toggleIfSame && quickPopoverOpen && quickPopoverMode === mode) {
+        setQuickPopoverOpen(false);
+        return;
+      }
+      setQuickPopoverPos(computeTerminalCursorAnchor());
+      setQuickPopoverMode(mode);
+      setQuickPopoverOpen(true);
+    },
+    [quickPopoverOpen, quickPopoverMode, computeTerminalCursorAnchor]
+  );
   const [macroModalOpen, setMacroModalOpen] = useState(false);
   const [editingMacro, setEditingMacro] = useState<MacroShortcut | null>(null);
   const [deleteMacroTarget, setDeleteMacroTarget] = useState<MacroShortcut | null>(null);
@@ -659,31 +706,19 @@ export const App: React.FC = () => {
   secretsRef.current = terminalSecrets;
   const activeSessionRef = useRef(activeSession);
   activeSessionRef.current = activeSession;
-  const quickPopoverOpenRef = useRef(quickPopoverOpen);
-  quickPopoverOpenRef.current = quickPopoverOpen;
-  const quickPopoverModeRef = useRef(quickPopoverMode);
-  quickPopoverModeRef.current = quickPopoverMode;
+  const openQuickPopoverRef = useRef(openQuickPopover);
+  openQuickPopoverRef.current = openQuickPopover;
 
   useEffect(() => {
     const onMacroKey = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'm') {
         e.preventDefault();
-        if (quickPopoverOpenRef.current && quickPopoverModeRef.current === 'macros') {
-          setQuickPopoverOpen(false);
-        } else {
-          setQuickPopoverMode('macros');
-          setQuickPopoverOpen(true);
-        }
+        openQuickPopoverRef.current('macros', true);
         return;
       }
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'p') {
         e.preventDefault();
-        if (quickPopoverOpenRef.current && quickPopoverModeRef.current === 'secrets') {
-          setQuickPopoverOpen(false);
-        } else {
-          setQuickPopoverMode('secrets');
-          setQuickPopoverOpen(true);
-        }
+        openQuickPopoverRef.current('secrets', true);
         return;
       }
       // Do not trigger shortcuts while a modal dialog is open or user is typing in a text input/textarea
@@ -1271,14 +1306,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="tb-pill"
-            onClick={() => {
-              if (quickPopoverOpen && quickPopoverMode === 'macros') {
-                setQuickPopoverOpen(false);
-              } else {
-                setQuickPopoverMode('macros');
-                setQuickPopoverOpen(true);
-              }
-            }}
+            onClick={() => openQuickPopover('macros', true)}
             title={t.titlebar.macrosTitle}
           >
             <Zap size={12} color="var(--warn)" />
@@ -1288,14 +1316,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="tb-pill"
-            onClick={() => {
-              if (quickPopoverOpen && quickPopoverMode === 'secrets') {
-                setQuickPopoverOpen(false);
-              } else {
-                setQuickPopoverMode('secrets');
-                setQuickPopoverOpen(true);
-              }
-            }}
+            onClick={() => openQuickPopover('secrets', true)}
             title={t.titlebar.vaultTitle}
           >
             <KeyRound size={12} color="var(--accent)" />
@@ -1851,10 +1872,7 @@ export const App: React.FC = () => {
                               type="button"
                               className="btn btn-sm"
                               style={{ height: 24, padding: '0 7px', fontSize: 11 }}
-                              onClick={() => {
-                                setQuickPopoverMode('macros');
-                                setQuickPopoverOpen(true);
-                              }}
+                              onClick={() => openQuickPopover('macros', true)}
                               title={t.titlebar.macrosTitle}
                             >
                               <Zap size={11} color="var(--warn)" /> {t.terminal.macros}
@@ -1863,10 +1881,7 @@ export const App: React.FC = () => {
                               type="button"
                               className="btn btn-sm"
                               style={{ height: 24, padding: '0 7px', fontSize: 11 }}
-                              onClick={() => {
-                                setQuickPopoverMode('secrets');
-                                setQuickPopoverOpen(true);
-                              }}
+                              onClick={() => openQuickPopover('secrets', true)}
                               title={t.titlebar.vaultTitle}
                             >
                               <KeyRound size={11} color="var(--accent)" /> {t.terminal.vault}
@@ -2259,6 +2274,7 @@ export const App: React.FC = () => {
       <QuickActionPopover
         open={quickPopoverOpen}
         mode={quickPopoverMode}
+        anchorPos={quickPopoverPos}
         macros={macros}
         secrets={terminalSecrets}
         profiles={profiles}

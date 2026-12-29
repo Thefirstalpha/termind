@@ -13,9 +13,16 @@ import {
 import type { MacroShortcut, ServerProfile, TerminalSecret } from '../../../shared/types';
 import { useI18n } from '../../i18n';
 
+export interface PopoverAnchorPos {
+  left: number;
+  top?: number;
+  bottom?: number;
+}
+
 interface QuickActionPopoverProps {
   open: boolean;
   mode: 'macros' | 'secrets';
+  anchorPos?: PopoverAnchorPos | null;
   macros: MacroShortcut[];
   secrets: TerminalSecret[];
   profiles: ServerProfile[];
@@ -34,6 +41,7 @@ interface QuickActionPopoverProps {
 export const QuickActionPopover: React.FC<QuickActionPopoverProps> = ({
   open,
   mode,
+  anchorPos,
   macros,
   secrets,
   profiles,
@@ -171,8 +179,22 @@ export const QuickActionPopover: React.FC<QuickActionPopoverProps> = ({
     }
   };
 
+  const anchorStyle: React.CSSProperties | undefined = anchorPos
+    ? {
+        left: anchorPos.left,
+        right: 'auto',
+        top: anchorPos.top !== undefined ? anchorPos.top : 'auto',
+        bottom: anchorPos.bottom !== undefined ? anchorPos.bottom : 'auto',
+      }
+    : undefined;
+
   return (
-    <div className="quick-popover-anchor" role="dialog" aria-label={mode === 'macros' ? t.macros.tabMacros : t.macros.tabSecrets}>
+    <div
+      className="quick-popover-anchor"
+      style={anchorStyle}
+      role="dialog"
+      aria-label={mode === 'macros' ? t.macros.tabMacros : t.macros.tabSecrets}
+    >
       <div ref={cardRef} className="quick-popover-card" onKeyDown={handleKeyDown}>
         {/* Compact Header + Search */}
         <div className="quick-popover-top">
