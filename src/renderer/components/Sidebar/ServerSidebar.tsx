@@ -300,6 +300,15 @@ export const ServerSidebar: React.FC<ServerSidebarProps> = ({
                               <Sparkles size={9} /> Démo
                             </span>
                           )}
+                          {p.connectionMode === 'sftp_only' && (
+                            <span
+                              className="badge badge-info mono"
+                              style={{ fontSize: 9, padding: '1px 4px' }}
+                              title="Stockage SFTP uniquement (pas de terminal)"
+                            >
+                              SFTP
+                            </span>
+                          )}
                           {p.source === 'ssh_config' && (
                             <span
                               className="badge badge-muted mono"
@@ -323,26 +332,31 @@ export const ServerSidebar: React.FC<ServerSidebarProps> = ({
                         className="server-item-actions"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        {anySess && activeSessionId && anySess.sessionId !== activeSessionId && (
+                        {p.connectionMode !== 'sftp_only' &&
+                          anySess &&
+                          activeSessionId &&
+                          anySess.sessionId !== activeSessionId && (
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title="Afficher ce serveur côte à côte en split"
+                              aria-label={`Ouvrir ${p.name} en split`}
+                              onClick={() => onSplitSession(anySess.sessionId)}
+                            >
+                              <Columns2 size={13} color="var(--ok)" />
+                            </button>
+                          )}
+                        {p.connectionMode !== 'sftp_only' && (
                           <button
                             type="button"
                             className="icon-btn"
-                            title="Afficher ce serveur côte à côte en split"
-                            aria-label={`Ouvrir ${p.name} en split`}
-                            onClick={() => onSplitSession(anySess.sessionId)}
+                            title="Configurer les environnements / scripts de connexion"
+                            aria-label={`Environnements de ${p.name}`}
+                            onClick={() => onEditProfile(p, 'environments')}
                           >
-                            <Columns2 size={13} color="var(--ok)" />
+                            <Layers size={13} color="var(--accent)" />
                           </button>
                         )}
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          title="Configurer les environnements / scripts de connexion"
-                          aria-label={`Environnements de ${p.name}`}
-                          onClick={() => onEditProfile(p, 'environments')}
-                        >
-                          <Layers size={13} color="var(--accent)" />
-                        </button>
                         <button
                           type="button"
                           className="icon-btn"

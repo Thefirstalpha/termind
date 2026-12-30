@@ -1,7 +1,8 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { FolderKey, Layers, Plus, Server, Star, Trash2, X } from 'lucide-react';
+import { FolderKey, HardDrive, Layers, Plus, Server, Star, Trash2, X } from 'lucide-react';
 import type {
   AuthType,
+  ProfileConnectionMode,
   ServerEnvironment,
   ServerProfile,
   ServerProfileSavePayload,
@@ -110,6 +111,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [privateKeyPath, setPrivateKeyPath] = useState('');
   const [passphrase, setPassphrase] = useState('');
   const [proxyJump, setProxyJump] = useState('');
+  const [connectionMode, setConnectionMode] = useState<ProfileConnectionMode>('ssh');
+  const [initialPath, setInitialPath] = useState('');
   const [group, setGroup] = useState('Production');
   const [color, setColor] = useState(SWATCHES[0]);
   const [telemetryMode, setTelemetryMode] = useState<TelemetryPreference>('auto');
@@ -135,6 +138,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         setPrivateKeyPath(editing.privateKeyPath || '');
         setPassphrase('');
         setProxyJump(editing.proxyJump || '');
+        setConnectionMode(editing.connectionMode || 'ssh');
+        setInitialPath(editing.initialPath || '');
         setGroup(editing.group || 'Serveurs');
         setColor(editing.color || SWATCHES[0]);
         setTelemetryMode(editing.telemetryMode || 'auto');
@@ -153,6 +158,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         setPrivateKeyPath('');
         setPassphrase('');
         setProxyJump('');
+        setConnectionMode('ssh');
+        setInitialPath('');
         setGroup(defaultSaveToSshConfig ? '~/.ssh/config' : 'Production');
         setColor(SWATCHES[0]);
         setTelemetryMode('auto');
@@ -253,6 +260,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         privateKeyPath: privateKeyPath || undefined,
         passphrase: passphrase || undefined,
         proxyJump: proxyJump.trim() || undefined,
+        connectionMode,
+        initialPath: connectionMode === 'sftp_only' ? initialPath.trim() || '/' : undefined,
         group: group.trim() || (saveToSshConfig ? '~/.ssh/config' : 'Serveurs'),
         color,
         telemetryMode,
@@ -309,15 +318,18 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           className={`nav-pill ${tab === 'connection' ? 'active' : ''}`}
           onClick={() => setTab('connection')}
         >
-          <Server size={13} /> Connexion SSH
+          {connectionMode === 'sftp_only' ? <HardDrive size={13} /> : <Server size={13} />}
+          {connectionMode === 'sftp_only' ? 'Stockage SFTP' : 'Connexion SSH'}
         </button>
-        <button
-          type="button"
-          className={`nav-pill ${tab === 'environments' ? 'active' : ''}`}
-          onClick={() => setTab('environments')}
-        >
-          <Layers size={13} /> Environnements / Sessions ({environments.length})
-        </button>
+        {connectionMode !== 'sftp_only' && (
+          <button
+            type="button"
+            className={`nav-pill ${tab === 'environments' ? 'active' : ''}`}
+            onClick={() => setTab('environments')}
+          >
+            <Layers size={13} /> Environnements / Sessions ({environments.length})
+          </button>
+        )}
       </div>
 
       <form onSubmit={handleSubmit}>
@@ -330,6 +342,47 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
           {tab === 'connection' ? (
             <div className="form-grid">
+              {!editing?.isDemo && (
+                <div className="field full" style={{ gap: 6 }}>
+                  <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                    Type de connexion
+                  </span>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                    <button
+                      type="button"
+                      className={`btn ${connectionMode === 'ssh' ? 'btn-primary' : ''}`}
+                      style={{ justifyContent: 'flex-start' }}
+                      onClick={() => setConnectionMode('ssh')}
+                    >
+                      <Server size={13} /> Serveur Linux (SSH + SFTP)
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn ${connectionMode === 'sftp_only' ? 'btn-primary' : ''}`}
+                      style={{ justifyContent: 'flex-start' }}
+                      onClick={() => {
+                        setConnectionMode('sftp_only');
+                        setTab('connection');
+                      }}
+                    >
+                      <HardDrive size={13} /> Stockage SFTP uniquement
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {connectionMode === 'sftp_only' && (
+                <div className="field full">
+                  <label htmlFor="prof-sftp-root">Dossier racine SFTP (optionnel)</label>
+                  <input
+                    id="prof-sftp-root"
+                    className="input-box mono"
+                    placeholder="/ ou /home/backups"
+                    value={initialPath}
+                    onChange={(e) => setInitialPath(e.target.value)}
+                  />
+                </div>
+              )}
               <div className="field">
                 <label htmlFor="prof-name">
                   Nom affiché (personnalisé) {saveToSshConfig ? '— # termind:name' : ''}
@@ -525,19 +578,21 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 </>
               )}
 
-              <div className="field">
-                <label htmlFor="prof-telemetry">Mode de supervision</label>
-                <select
-                  id="prof-telemetry"
-                  className="input-box"
-                  value={telemetryMode}
-                  onChange={(e) => setTelemetryMode(e.target.value as TelemetryPreference)}
-                >
-                  <option value="auto">Auto (Agent si présent, sinon SSH)</option>
-                  <option value="agentless">Sans agent (100% SSH /proc)</option>
-                  <option value="agent">Agent Termind (500ms haute précision)</option>
-                </select>
-              </div>
+              {connectionMode !== 'sftp_only' && (
+                <div className="field">
+                  <label htmlFor="prof-telemetry">Mode de supervision</label>
+                  <select
+                    id="prof-telemetry"
+                    className="input-box"
+                    value={telemetryMode}
+                    onChange={(e) => setTelemetryMode(e.target.value as TelemetryPreference)}
+                  >
+                    <option value="auto">Auto (Agent si présent, sinon SSH)</option>
+                    <option value="agentless">Sans agent (100% SSH /proc)</option>
+                    <option value="agent">Agent Termind (500ms haute précision)</option>
+                  </select>
+                </div>
+              )}
 
               <div className="field">
                 <label>Couleur d’onglet</label>

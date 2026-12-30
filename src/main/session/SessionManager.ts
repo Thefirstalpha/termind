@@ -58,17 +58,19 @@ export class SessionManager {
       throw new Error('Profil serveur introuvable.');
     }
 
+    const isSftpOnly = !profile.isDemo && profile.connectionMode === 'sftp_only';
     const env =
-      environmentId === '__base__'
+      isSftpOnly || environmentId === '__base__'
         ? undefined
         : environmentId
           ? profile.environments?.find((e) => e.id === environmentId)
           : profile.environments?.find((e) => e.defaultForProfile);
 
-    const startupCommand = buildEnvironmentInitScript(env);
+    const startupCommand = isSftpOnly ? undefined : buildEnvironmentInitScript(env);
     const sessionId = crypto.randomUUID();
-    const initialCwd =
-      env?.workingDir?.trim() || (profile.username === 'root' ? '/root' : `/home/${profile.username}`);
+    const initialCwd = isSftpOnly
+      ? profile.initialPath?.trim() || '/'
+      : env?.workingDir?.trim() || (profile.username === 'root' ? '/root' : `/home/${profile.username}`);
     const info: ActiveSessionInfo = {
       sessionId,
       profileId: profile.id,
@@ -81,6 +83,7 @@ export class SessionManager {
       color: env?.color || profile.color,
       status: 'connecting',
       telemetryMode: profile.isDemo ? 'demo' : 'agentless',
+      connectionMode: isSftpOnly ? 'sftp_only' : 'ssh',
       isDemo: Boolean(profile.isDemo),
       cwd: initialCwd,
     };

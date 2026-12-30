@@ -13,6 +13,7 @@ export interface ServerEnvironment {
 }
 
 export type ProfileSource = 'local' | 'ssh_config';
+export type ProfileConnectionMode = 'ssh' | 'sftp_only';
 
 export interface ServerProfile {
   id: string;
@@ -23,6 +24,8 @@ export interface ServerProfile {
   authType: AuthType;
   privateKeyPath?: string;
   proxyJump?: string;
+  connectionMode?: ProfileConnectionMode;
+  initialPath?: string;
   group: string;
   color: string;
   telemetryMode: TelemetryPreference;
@@ -48,6 +51,8 @@ export interface ServerProfileSavePayload {
   privateKeyPath?: string;
   passphrase?: string;
   proxyJump?: string;
+  connectionMode?: ProfileConnectionMode;
+  initialPath?: string;
   group: string;
   color: string;
   telemetryMode: TelemetryPreference;
@@ -283,6 +288,7 @@ export interface ActiveSessionInfo {
   color: string;
   status: SessionStatus;
   telemetryMode: ActiveTelemetryMode;
+  connectionMode: ProfileConnectionMode;
   isDemo: boolean;
   cwd: string;
   error?: string;

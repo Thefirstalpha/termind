@@ -295,6 +295,12 @@ export class SshSessionDriver implements ServerSessionDriver {
       this.callbacks.onStatusChange('error', err.message);
     });
 
+    // SFTP-only storage mode: verify SFTP subsystem directly and skip shell/telemetry polling
+    if (this.profile.connectionMode === 'sftp_only') {
+      await this.getSftp();
+      return;
+    }
+
     // Determine initial telemetry mode (check agent if auto or agent)
     await this.evaluateTelemetryMode();
     this.startTelemetryLoop();
@@ -327,6 +333,9 @@ export class SshSessionDriver implements ServerSessionDriver {
     initialCommand?: string
   ): Promise<string> {
     if (!this.connected) throw new Error('Session SSH non connectée.');
+    if (this.profile.connectionMode === 'sftp_only') {
+      throw new Error('Ce profil est configuré en stockage SFTP uniquement (pas de terminal).');
+    }
     const terminalId = crypto.randomUUID();
 
     const stream = await new Promise<ClientChannel>((resolve, reject) => {

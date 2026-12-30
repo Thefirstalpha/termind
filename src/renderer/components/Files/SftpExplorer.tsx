@@ -24,6 +24,8 @@ interface SftpExplorerProps {
   terminalCwd: string;
   syncEnabled: boolean;
   width?: number;
+  sftpOnly?: boolean;
+  fullWidth?: boolean;
   onToggleSync: () => void;
   onOpenFile: (entry: SftpEntry) => void;
   onSyncTerminalToDir: (dirPath: string) => void;
@@ -35,6 +37,8 @@ export const SftpExplorer: React.FC<SftpExplorerProps> = ({
   terminalCwd,
   syncEnabled,
   width,
+  sftpOnly = false,
+  fullWidth = false,
   onToggleSync,
   onOpenFile,
   onSyncTerminalToDir,
@@ -170,7 +174,13 @@ export const SftpExplorer: React.FC<SftpExplorerProps> = ({
   return (
     <section
       className={`sftp-pane ${dragOver ? 'drag-over' : ''}`}
-      style={width ? { width } : undefined}
+      style={
+        fullWidth
+          ? { flex: 1, width: 'auto', minWidth: 0, borderRight: 'none' }
+          : width
+            ? { width }
+            : undefined
+      }
       aria-label="Explorateur de fichiers SFTP"
       onDragOver={(e) => {
         e.preventDefault();
@@ -181,31 +191,35 @@ export const SftpExplorer: React.FC<SftpExplorerProps> = ({
     >
       <div className="sftp-toolbar">
         <span style={{ fontSize: 11.5, fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--text-secondary)' }}>
-          SFTP
+          {sftpOnly ? 'Stockage SFTP' : 'SFTP'}
         </span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-          <button
-            type="button"
-            className={`icon-btn ${syncEnabled ? 'active' : ''}`}
-            onClick={onToggleSync}
-            title={
-              syncEnabled
-                ? 'Suivi du dossier terminal activé (MobaXterm sync)'
-                : 'Activer la synchronisation automatique avec le terminal'
-            }
-            aria-label="Synchroniser SFTP avec le terminal"
-          >
-            <Link2 size={14} />
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => onSyncTerminalToDir(currentPath)}
-            title="Ouvrir ce dossier dans le terminal (cd)"
-            aria-label="Exécuter cd vers ce dossier dans le terminal"
-          >
-            <TerminalIcon size={13} />
-          </button>
+          {!sftpOnly && (
+            <>
+              <button
+                type="button"
+                className={`icon-btn ${syncEnabled ? 'active' : ''}`}
+                onClick={onToggleSync}
+                title={
+                  syncEnabled
+                    ? 'Suivi du dossier terminal activé'
+                    : 'Activer la synchronisation automatique avec le terminal'
+                }
+                aria-label="Synchroniser SFTP avec le terminal"
+              >
+                <Link2 size={14} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => onSyncTerminalToDir(currentPath)}
+                title="Ouvrir ce dossier dans le terminal (cd)"
+                aria-label="Exécuter cd vers ce dossier dans le terminal"
+              >
+                <TerminalIcon size={13} />
+              </button>
+            </>
+          )}
           <button
             type="button"
             className="icon-btn"

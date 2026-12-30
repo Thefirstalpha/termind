@@ -525,6 +525,29 @@ export const App: React.FC = () => {
       setConnectingProfileId(profile.id);
       try {
         const info = await window.termind.connectSession(profile.id, environmentId);
+
+        if (info.connectionMode === 'sftp_only') {
+          setSessions((prev) => [...prev, info]);
+          setSessionStateMap((prev) => ({
+            ...prev,
+            [info.sessionId]: {
+              activeView: 'terminal',
+              sftpVisible: true,
+              sftpSync: false,
+              terminalCwd: info.cwd,
+              tabs: [],
+              activeTabId: null,
+              fontSize: 13.5,
+              metricsHistory: [],
+              activeAiConversationId: null,
+            },
+          }));
+          setLogsOpen(false);
+          setActiveSessionId(info.sessionId);
+          notify(`Stockage SFTP connecté : ${profile.name}`, 'ok');
+          return;
+        }
+
         const { terminalId } = await window.termind.openTerminal(
           info.sessionId,
           110,
@@ -1287,7 +1310,7 @@ export const App: React.FC = () => {
             </button>
           )}
 
-          {activeSession && !activeSession.isDemo && (
+          {activeSession && !activeSession.isDemo && activeSession.connectionMode !== 'sftp_only' && (
             <button
               type="button"
               className={`tb-pill ${activeSession.telemetryMode === 'agent' ? 'agent-active' : ''}`}
@@ -1617,33 +1640,45 @@ export const App: React.FC = () => {
             <>
               {/* Workspace View Bar */}
               <div className="workspace-bar">
-                <nav className="nav-pills" aria-label="Vues du serveur actif">
-                  {(
-                    [
-                      ['terminal', t.nav.terminal, TerminalIcon],
-                      ['dashboard', t.nav.dashboard, Gauge],
-                      ['processes', t.nav.processes, Cpu],
-                      ['services', t.nav.services, ListChecks],
-                      ['docker', t.nav.docker, Box],
-                      ['security', t.nav.security, ShieldCheck],
-                    ] as const
-                  ).map(([key, label, Icon]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      className={`nav-pill ${activeUi.activeView === key ? 'active' : ''}`}
-                      onClick={() =>
-                        updateSessionState(activeSession.sessionId, (cur) => ({
-                          ...cur,
-                          activeView: key,
-                        }))
-                      }
-                    >
-                      <Icon size={14} />
-                      <span>{label}</span>
-                    </button>
-                  ))}
-                </nav>
+                {activeSession.connectionMode === 'sftp_only' ? (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, minInlineSize: 0 }}>
+                    <span className="nav-pill active" style={{ cursor: 'default' }}>
+                      <HardDrive size={14} />
+                      <span>Stockage SFTP</span>
+                    </span>
+                    <span className="mono trunc" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                      {activeSession.username}@{activeSession.host}
+                    </span>
+                  </div>
+                ) : (
+                  <nav className="nav-pills" aria-label="Vues du serveur actif">
+                    {(
+                      [
+                        ['terminal', t.nav.terminal, TerminalIcon],
+                        ['dashboard', t.nav.dashboard, Gauge],
+                        ['processes', t.nav.processes, Cpu],
+                        ['services', t.nav.services, ListChecks],
+                        ['docker', t.nav.docker, Box],
+                        ['security', t.nav.security, ShieldCheck],
+                      ] as const
+                    ).map(([key, label, Icon]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        className={`nav-pill ${activeUi.activeView === key ? 'active' : ''}`}
+                        onClick={() =>
+                          updateSessionState(activeSession.sessionId, (cur) => ({
+                            ...cur,
+                            activeView: key,
+                          }))
+                        }
+                      >
+                        <Icon size={14} />
+                        <span>{label}</span>
+                      </button>
+                    ))}
+                  </nav>
+                )}
 
                 {activeSnapshot && (
                   <div className="live-strip" aria-label="Métriques en direct">
@@ -1706,20 +1741,24 @@ export const App: React.FC = () => {
                   );
 
                   const activeTabObj = activeUi.tabs.find((t) => t.id === activeUi.activeTabId) ?? null;
+                  const isSftpOnlySession = activeSession.connectionMode === 'sftp_only';
+                  const hasOpenEditor = isSftpOnlySession && activeUi.tabs.some((t) => t.kind === 'editor');
 
                   return (
                     <div
                       className="cockpit-split"
                       style={{ display: showTerminalCockpit ? 'flex' : 'none' }}
                     >
-                      {activeUi.sftpVisible && (
+                      {(activeUi.sftpVisible || isSftpOnlySession) && (
                         <>
                           <SftpExplorer
                             key={activeSession.sessionId}
                             sessionId={activeSession.sessionId}
                             terminalCwd={activeUi.terminalCwd}
-                            syncEnabled={activeUi.sftpSync}
-                            width={sftpWidth}
+                            syncEnabled={isSftpOnlySession ? false : activeUi.sftpSync}
+                            width={isSftpOnlySession && !hasOpenEditor ? undefined : sftpWidth}
+                            sftpOnly={isSftpOnlySession}
+                            fullWidth={isSftpOnlySession && !hasOpenEditor}
                             onToggleSync={() =>
                               updateSessionState(activeSession.sessionId, (cur) => ({
                                 ...cur,
@@ -1734,33 +1773,40 @@ export const App: React.FC = () => {
                             }
                             onNotify={notify}
                           />
-                          <ResizeHandle
-                            direction="left"
-                            ariaLabel="Redimensionner l'explorateur SFTP"
-                            onDelta={(dx) =>
-                              setSftpWidth((w) => Math.max(190, Math.min(580, w + dx)))
-                            }
-                            onReset={() => setSftpWidth(310)}
-                          />
+                          {(!isSftpOnlySession || hasOpenEditor) && (
+                            <ResizeHandle
+                              direction="left"
+                              ariaLabel="Redimensionner l'explorateur SFTP"
+                              onDelta={(dx) =>
+                                setSftpWidth((w) => Math.max(190, Math.min(580, w + dx)))
+                              }
+                              onReset={() => setSftpWidth(310)}
+                            />
+                          )}
                         </>
                       )}
 
-                      <div className="terminal-deck">
+                      <div
+                        className="terminal-deck"
+                        style={isSftpOnlySession && !hasOpenEditor ? { display: 'none' } : undefined}
+                      >
                         <div className="subtab-bar">
                           <div style={{ display: 'flex', alignItems: 'center', gap: 5, minInlineSize: 0, flex: 1 }}>
-                            <button
-                              type="button"
-                              className={`icon-btn ${activeUi.sftpVisible ? 'active' : ''}`}
-                              title={activeUi.sftpVisible ? 'Masquer l’explorateur SFTP' : 'Afficher l’explorateur SFTP'}
-                              onClick={() =>
-                                updateSessionState(activeSession.sessionId, (cur) => ({
-                                  ...cur,
-                                  sftpVisible: !cur.sftpVisible,
-                                }))
-                              }
-                            >
-                              {activeUi.sftpVisible ? <PanelLeft size={14} /> : <FolderTree size={14} />}
-                            </button>
+                            {!isSftpOnlySession && (
+                              <button
+                                type="button"
+                                className={`icon-btn ${activeUi.sftpVisible ? 'active' : ''}`}
+                                title={activeUi.sftpVisible ? 'Masquer l’explorateur SFTP' : 'Afficher l’explorateur SFTP'}
+                                onClick={() =>
+                                  updateSessionState(activeSession.sessionId, (cur) => ({
+                                    ...cur,
+                                    sftpVisible: !cur.sftpVisible,
+                                  }))
+                                }
+                              >
+                                {activeUi.sftpVisible ? <PanelLeft size={14} /> : <FolderTree size={14} />}
+                              </button>
+                            )}
 
                             <div className="subtabs">
                               {activeUi.tabs.map((tab) => {
@@ -1811,98 +1857,104 @@ export const App: React.FC = () => {
                               })}
                             </div>
 
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              title="Ouvrir un nouvel onglet terminal SSH"
-                              onClick={() => void handleNewTerminalTab(activeSession.sessionId)}
-                            >
-                              <Plus size={14} />
-                            </button>
-
-                            {(() => {
-                              const prof = profiles.find((p) => p.id === activeSession.profileId);
-                              const envs = prof?.environments ?? [];
-                              if (envs.length === 0) return null;
-                              return (
-                                <select
-                                  className="input-box"
-                                  style={{
-                                    width: 'auto',
-                                    maxWidth: 155,
-                                    height: 24,
-                                    fontSize: 11,
-                                    padding: '0 6px',
-                                  }}
-                                  aria-label="Ouvrir un onglet terminal dans un environnement"
-                                  value=""
-                                  onChange={(e) => {
-                                    const picked = envs.find((en) => en.id === e.target.value);
-                                    if (!picked) return;
-                                    const initCmd = buildEnvironmentInitScript(picked);
-                                    void handleNewTerminalTab(
-                                      activeSession.sessionId,
-                                      initCmd,
-                                      picked.name
-                                    );
-                                  }}
+                            {!isSftpOnlySession && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="icon-btn"
+                                  title="Ouvrir un nouvel onglet terminal SSH"
+                                  onClick={() => void handleNewTerminalTab(activeSession.sessionId)}
                                 >
-                                  <option value="">+ Env...</option>
-                                  {envs.map((en) => (
-                                    <option key={en.id} value={en.id}>
-                                      {en.name}
-                                    </option>
-                                  ))}
-                                </select>
-                              );
-                            })()}
+                                  <Plus size={14} />
+                                </button>
+
+                                {(() => {
+                                  const prof = profiles.find((p) => p.id === activeSession.profileId);
+                                  const envs = prof?.environments ?? [];
+                                  if (envs.length === 0) return null;
+                                  return (
+                                    <select
+                                      className="input-box"
+                                      style={{
+                                        width: 'auto',
+                                        maxWidth: 155,
+                                        height: 24,
+                                        fontSize: 11,
+                                        padding: '0 6px',
+                                      }}
+                                      aria-label="Ouvrir un onglet terminal dans un environnement"
+                                      value=""
+                                      onChange={(e) => {
+                                        const picked = envs.find((en) => en.id === e.target.value);
+                                        if (!picked) return;
+                                        const initCmd = buildEnvironmentInitScript(picked);
+                                        void handleNewTerminalTab(
+                                          activeSession.sessionId,
+                                          initCmd,
+                                          picked.name
+                                        );
+                                      }}
+                                    >
+                                      <option value="">+ Env...</option>
+                                      {envs.map((en) => (
+                                        <option key={en.id} value={en.id}>
+                                          {en.name}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  );
+                                })()}
+                              </>
+                            )}
                           </div>
 
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                            <button
-                              type="button"
-                              className={`btn btn-sm ${validRightSplit ? 'btn-primary' : ''}`}
-                              style={{ height: 24, padding: '0 8px', fontSize: 11 }}
-                              onClick={() => void handleToggleSplit()}
-                              title={t.terminal.splitTitle}
-                            >
-                              <Columns2 size={12} /> {validRightSplit ? t.terminal.splitActive : t.terminal.split}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              style={{ height: 24, padding: '0 7px', fontSize: 11 }}
-                              onClick={() => openQuickPopover('macros', true)}
-                              title={t.titlebar.macrosTitle}
-                            >
-                              <Zap size={11} color="var(--warn)" /> {t.terminal.macros}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              style={{ height: 24, padding: '0 7px', fontSize: 11 }}
-                              onClick={() => openQuickPopover('secrets', true)}
-                              title={t.titlebar.vaultTitle}
-                            >
-                              <KeyRound size={11} color="var(--accent)" /> {t.terminal.vault}
-                            </button>
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              style={{ width: 24, height: 24 }}
-                              title="Configurer les environnements de ce serveur"
-                              onClick={() => {
-                                const prof = profiles.find((p) => p.id === activeSession.profileId);
-                                if (prof) {
-                                  setEditingProfile(prof);
-                                  setProfileModalTab('environments');
-                                  setProfileModalOpen(true);
-                                }
-                              }}
-                            >
-                              <Layers size={13} />
-                            </button>
-                          </div>
+                          {!isSftpOnlySession && (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                              <button
+                                type="button"
+                                className={`btn btn-sm ${validRightSplit ? 'btn-primary' : ''}`}
+                                style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                                onClick={() => void handleToggleSplit()}
+                                title={t.terminal.splitTitle}
+                              >
+                                <Columns2 size={12} /> {validRightSplit ? t.terminal.splitActive : t.terminal.split}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                style={{ height: 24, padding: '0 7px', fontSize: 11 }}
+                                onClick={() => openQuickPopover('macros', true)}
+                                title={t.titlebar.macrosTitle}
+                              >
+                                <Zap size={11} color="var(--warn)" /> {t.terminal.macros}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                style={{ height: 24, padding: '0 7px', fontSize: 11 }}
+                                onClick={() => openQuickPopover('secrets', true)}
+                                title={t.titlebar.vaultTitle}
+                              >
+                                <KeyRound size={11} color="var(--accent)" /> {t.terminal.vault}
+                              </button>
+                              <button
+                                type="button"
+                                className="icon-btn"
+                                style={{ width: 24, height: 24 }}
+                                title="Configurer les environnements de ce serveur"
+                                onClick={() => {
+                                  const prof = profiles.find((p) => p.id === activeSession.profileId);
+                                  if (prof) {
+                                    setEditingProfile(prof);
+                                    setProfileModalTab('environments');
+                                    setProfileModalOpen(true);
+                                  }
+                                }}
+                              >
+                                <Layers size={13} />
+                              </button>
+                            </div>
+                          )}
                         </div>
 
                         {/* Unified Cross-Server Split Stage */}
@@ -2197,8 +2249,8 @@ export const App: React.FC = () => {
           )}
         </main>
 
-        {/* Right Dockable & Resizable AI Copilot Panel */}
-        {aiOpen && activeSession && activeUi && (
+        {/* Right Dockable & Resizable AI Copilot Panel (hidden on SFTP-only storage) */}
+        {aiOpen && activeSession && activeUi && activeSession.connectionMode !== 'sftp_only' && (
           <>
             <ResizeHandle
               direction="right"
