@@ -9,9 +9,15 @@ const currentTag = TAG_REGEX.test(rawTag) ? rawTag : '';
 const safeOutName = path.basename((process.argv[3] || 'release-notes.md').trim()) || 'release-notes.md';
 const outPath = path.resolve(process.cwd(), safeOutName);
 
+const GIT_CANDIDATES =
+  process.platform === 'win32'
+    ? ['C:\\Program Files\\Git\\cmd\\git.exe', 'C:\\Program Files (x86)\\Git\\cmd\\git.exe']
+    : ['/usr/bin/git', '/usr/local/bin/git'];
+const GIT_BIN = GIT_CANDIDATES.find((p) => fs.existsSync(p)) || '/usr/bin/git';
+
 function runGit(args) {
   try {
-    return execFileSync('git', args, {
+    return execFileSync(GIT_BIN, args, {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();

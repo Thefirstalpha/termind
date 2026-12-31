@@ -375,7 +375,7 @@ def main():
             else:
                 self._send_json(404, {"error": "not found"})
 
-    server = http.server.ThreadingHTTPServer((DEFAULT_HOST, port), Handler)
+    server = http.server.ThreadingHTTPServer((DEFAULT_HOST, port), Handler)  # NOSONAR - 127.0.0.1 loopback only, tunneled via SSH
 
     def handle_sig(*_):
         sampler.running = False

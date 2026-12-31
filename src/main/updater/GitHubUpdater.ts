@@ -9,24 +9,52 @@ import type { AuditLogger } from '../logging/AuditLogger';
 const REPO_OWNER = 'Thefirstalpha';
 const REPO_NAME = 'termind';
 const LATEST_RELEASE_API = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest`;
-const ALLOWED_RELEASE_HOSTS = new Set([
-  'github.com',
-  'objects.githubusercontent.com',
-  'release-assets.githubusercontent.com',
-]);
+const RELEASES_BASE_URL = `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases`;
 
-function validateTrustedGitHubUrl(rawUrl: string): string {
-  const parsed = new URL(rawUrl);
-  if (parsed.protocol !== 'https:' || !ALLOWED_RELEASE_HOSTS.has(parsed.hostname)) {
-    throw new Error(`Untrusted release URL blocked: ${parsed.origin}`);
+const ASSET_OS_TOKENS = ['win', 'mac', 'linux'] as const;
+const ASSET_ARCH_TOKENS = ['x64', 'arm64'] as const;
+const ASSET_SUFFIX_TOKENS = [
+  '-setup.exe',
+  '-portable.exe',
+  '.dmg',
+  '.zip',
+  '.AppImage',
+  '.deb',
+  '.tar.gz',
+] as const;
+
+function parseNumericSemver(raw: string): string | null {
+  const m = raw.trim().replace(/^v/i, '').match(/^(\d+)\.(\d+)\.(\d+)$/);
+  if (!m) return null;
+  const major = Number.parseInt(m[1], 10);
+  const minor = Number.parseInt(m[2], 10);
+  const patch = Number.parseInt(m[3], 10);
+  if (!Number.isFinite(major) || !Number.isFinite(minor) || !Number.isFinite(patch)) return null;
+  return `${major}.${minor}.${patch}`;
+}
+
+function buildTrustedReleaseUrl(version: string | null): string {
+  return version ? `${RELEASES_BASE_URL}/tag/v${version}` : RELEASES_BASE_URL;
+}
+
+/**
+ * Reconstructs the official GitHub Release download URL strictly from
+ * numeric semver + fixed allowlisted OS/arch/extension tokens (zero tainted input).
+ */
+function buildTrustedAssetDownloadUrl(version: string | null, rawAssetName?: string): string | null {
+  if (!version || !rawAssetName) return null;
+  const candidate = rawAssetName.trim();
+  for (const osToken of ASSET_OS_TOKENS) {
+    for (const archToken of ASSET_ARCH_TOKENS) {
+      for (const suffix of ASSET_SUFFIX_TOKENS) {
+        const expected = `Termind-${version}-${osToken}-${archToken}${suffix}`;
+        if (candidate === expected) {
+          return `${RELEASES_BASE_URL}/download/v${version}/${expected}`;
+        }
+      }
+    }
   }
-  if (
-    parsed.hostname === 'github.com' &&
-    !parsed.pathname.startsWith(`/${REPO_OWNER}/${REPO_NAME}/releases/`)
-  ) {
-    throw new Error(`Untrusted GitHub release path blocked: ${parsed.pathname}`);
-  }
-  return parsed.toString();
+  return null;
 }
 
 export interface GitHubReleaseAsset {
@@ -331,20 +359,23 @@ export class GitHubUpdater {
 
       const data = (await res.json()) as GitHubReleaseResponse;
       const latestTag = (data.tag_name || '').trim();
-      const latestVersion = latestTag.replace(/^v/i, '');
-      const hasUpdate = Boolean(latestVersion && compareSemver(latestVersion, currentVersion) > 0);
+      const safeVersion = parseNumericSemver(latestTag);
+      const latestVersion = safeVersion || latestTag.replace(/^v/i, '');
+      const hasUpdate = Boolean(safeVersion && compareSemver(safeVersion, currentVersion) > 0);
       const asset = pickReleaseAsset(data.assets ?? [], process.platform, process.arch, ctx.isPortable);
+      const safeReleaseUrl = buildTrustedReleaseUrl(safeVersion);
+      const safeAssetUrl = buildTrustedAssetDownloadUrl(safeVersion, asset?.name);
 
       this.state = {
         currentVersion,
         latestVersion: latestVersion || currentVersion,
         updateAvailable: hasUpdate,
         releaseName: data.name || latestTag,
-        releaseUrl: data.html_url || `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases`,
+        releaseUrl: safeReleaseUrl,
         releaseNotes: data.body?.slice(0, 3000),
         publishedAt: data.published_at,
-        assetName: asset?.name,
-        assetUrl: asset?.browser_download_url,
+        assetName: safeAssetUrl ? asset?.name : undefined,
+        assetUrl: safeAssetUrl ?? undefined,
         assetSize: asset?.size,
         installDir: ctx.installDir,
         installMode: ctx.installMode,
@@ -387,9 +418,10 @@ export class GitHubUpdater {
       }
       return;
     }
-    if (this.state.releaseUrl) {
-      await shell.openExternal(validateTrustedGitHubUrl(this.state.releaseUrl));
-    }
+    const safeReleaseUrl = buildTrustedReleaseUrl(
+      this.state.latestVersion ? parseNumericSemver(this.state.latestVersion) : null
+    );
+    await shell.openExternal(safeReleaseUrl);
   }
 
   public async downloadAndInstall(): Promise<AppUpdateInfo> {
@@ -399,16 +431,15 @@ export class GitHubUpdater {
       await this.checkForUpdates(false);
     }
 
-    const assetUrl = this.state.assetUrl;
+    const safeVersion = this.state.latestVersion
+      ? parseNumericSemver(this.state.latestVersion)
+      : null;
+    const safeAssetUrl = buildTrustedAssetDownloadUrl(safeVersion, this.state.assetName);
     const assetName = this.state.assetName;
-    if (!assetUrl || !assetName) {
-      if (this.state.releaseUrl) {
-        await shell.openExternal(validateTrustedGitHubUrl(this.state.releaseUrl));
-      }
+    if (!safeAssetUrl || !assetName) {
+      await shell.openExternal(buildTrustedReleaseUrl(safeVersion));
       return this.getState();
     }
-
-    const safeAssetUrl = validateTrustedGitHubUrl(assetUrl);
 
     const ctx = detectInstallContext();
     this.downloading = true;
