@@ -287,7 +287,7 @@ describe('GitHub Auto-Updater Helpers', () => {
     assert.equal(devMode.installMode, 'manual');
   });
 
-  it('builds a Windows silent NSIS update script with unquoted /D= and auto-relaunch', () => {
+  it('builds a zero-console Windows VBScript updater with unquoted /D= and auto-relaunch', () => {
     const script = buildWindowsSilentUpdateScript({
       pid: 4242,
       installerPath: 'C:\\Temp\\Termind-1.2.0-win-x64-setup.exe',
@@ -296,9 +296,10 @@ describe('GitHub Auto-Updater Helpers', () => {
       mode: 'silent_nsis',
       needsElevation: false,
     });
-    assert.ok(script.includes('PID eq 4242'));
-    assert.ok(script.includes('"C:\\Temp\\Termind-1.2.0-win-x64-setup.exe" /S /D=C:\\Program Files\\Termind'));
-    assert.ok(script.includes('start "" "C:\\Program Files\\Termind\\Termind.exe"'));
+    assert.ok(script.includes('pid = 4242'));
+    assert.ok(script.includes('Win32_Process WHERE ProcessId ='));
+    assert.ok(script.includes('""" /S /D=" & installDir, 0, True'));
+    assert.ok(script.includes('shell.Run """" & targetExe & """", 1, False'));
 
     const elevated = buildWindowsSilentUpdateScript({
       pid: 4242,
@@ -308,7 +309,6 @@ describe('GitHub Auto-Updater Helpers', () => {
       mode: 'silent_nsis',
       needsElevation: true,
     });
-    assert.ok(elevated.includes('-Verb RunAs -Wait'));
-    assert.ok(elevated.includes('/S /D=C:\\Program Files\\Termind'));
+    assert.ok(elevated.includes('ShellExecute installer, "/S /D=" & installDir, "", "runas", 0'));
   });
 });

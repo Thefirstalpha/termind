@@ -174,51 +174,70 @@ export interface WindowsSilentScriptOptions {
 }
 
 /**
- * Generates a self-cleaning Windows batch script that:
- * 1. Waits for the current Termind PID to exit so app.asar / Termind.exe are unlocked.
+ * Generates a 100% GUI-subsystem VBScript (executed via wscript.exe //B //NoLogo)
+ * so ZERO cmd.exe / PowerShell / Windows Terminal windows ever appear on screen:
+ * 1. Waits via WMI + WScript.Sleep for the current Termind PID to exit cleanly.
  * 2. Runs the NSIS installer silently (/S /D=<installDir>, unquoted per NSIS spec)
- *    or swaps the portable executable in place.
- * 3. Automatically relaunches Termind.
+ *    or swaps the portable executable via FileSystemObject.
+ * 3. Automatically relaunches Termind and deletes temporary update files.
  */
 export function buildWindowsSilentUpdateScript(opts: WindowsSilentScriptOptions): string {
-  const escBatch = (s: string) => s.replace(/%/g, '%%');
-  const escPs = (s: string) => s.replace(/'/g, "''");
+  const escVbs = (s: string) => s.replace(/"/g, '""');
 
-  const installer = escBatch(opts.installerPath);
-  const installDir = escBatch(opts.installDir);
-  const targetExe = escBatch(opts.targetExecutable);
+  const installer = escVbs(opts.installerPath);
+  const installDir = escVbs(opts.installDir);
+  const targetExe = escVbs(opts.targetExecutable);
+  const installerExeName = escVbs(path.basename(opts.installerPath));
 
-  let installStep: string;
+  let installBlock: string[];
   if (opts.mode === 'portable_swap') {
-    installStep = `copy /Y "${installer}" "${targetExe}" >NUL`;
+    installBlock = [
+      'fso.CopyFile installer, targetExe, True',
+    ];
   } else if (opts.needsElevation) {
-    // Program Files or read-only directory: request UAC once, still 100% silent (/S /D=...)
-    const psInstaller = escPs(opts.installerPath);
-    const psInstallDir = escPs(opts.installDir);
-    installStep = `powershell -NoProfile -WindowStyle Hidden -Command "Start-Process -FilePath '${psInstaller}' -ArgumentList '/S /D=${psInstallDir}' -Verb RunAs -Wait"`;
+    // Program Files or read-only directory: request UAC once via ShellExecute, still 100% silent
+    installBlock = [
+      'Set shellApp = CreateObject("Shell.Application")',
+      'shellApp.ShellExecute installer, "/S /D=" & installDir, "", "runas", 0',
+      'WScript.Sleep 1500',
+      'For i = 1 To 180',
+      `  Set instProcs = wmi.ExecQuery("SELECT ProcessId FROM Win32_Process WHERE Name = '${installerExeName}'")`,
+      '  If instProcs.Count = 0 Then Exit For',
+      '  WScript.Sleep 1000',
+      'Next',
+    ];
   } else {
     // NSIS requires /D= to be the LAST parameter and UNQUOTED even when path has spaces
-    installStep = `"${installer}" /S /D=${installDir}`;
+    installBlock = [
+      'shell.Run """" & installer & """ /S /D=" & installDir, 0, True',
+    ];
   }
 
   return [
-    '@echo off',
-    'setlocal',
-    'set /a tries=0',
-    ':wait_exit',
-    `tasklist /FI "PID eq ${opts.pid}" 2>NUL | find /I "${opts.pid}" >NUL`,
-    'if "%ERRORLEVEL%"=="0" (',
-    '  set /a tries+=1',
-    '  if %tries% GEQ 25 goto do_install',
-    '  timeout /t 1 /nobreak >NUL',
-    '  goto wait_exit',
-    ')',
-    ':do_install',
-    'timeout /t 1 /nobreak >NUL',
-    installStep,
-    `if exist "${targetExe}" start "" "${targetExe}"`,
-    `del /f /q "${installer}" >NUL 2>&1`,
-    'del /f /q "%~f0" >NUL 2>&1',
+    'On Error Resume Next',
+    'Set fso = CreateObject("Scripting.FileSystemObject")',
+    'Set shell = CreateObject("WScript.Shell")',
+    'Set wmi = GetObject("winmgmts:\\\\.\\root\\cimv2")',
+    `pid = ${opts.pid}`,
+    `installer = "${installer}"`,
+    `installDir = "${installDir}"`,
+    `targetExe = "${targetExe}"`,
+    '',
+    'For i = 1 To 40',
+    '  Set procs = wmi.ExecQuery("SELECT ProcessId FROM Win32_Process WHERE ProcessId = " & pid)',
+    '  If procs.Count = 0 Then Exit For',
+    '  WScript.Sleep 400',
+    'Next',
+    'WScript.Sleep 800',
+    '',
+    ...installBlock,
+    '',
+    'WScript.Sleep 500',
+    'If fso.FileExists(targetExe) Then',
+    '  shell.Run """" & targetExe & """", 1, False',
+    'End If',
+    'If fso.FileExists(installer) Then fso.DeleteFile installer, True',
+    'fso.DeleteFile WScript.ScriptFullName, True',
     '',
   ].join('\r\n');
 }
@@ -494,11 +513,15 @@ export class GitHubUpdater {
           mode: ctx.installMode,
           needsElevation,
         });
-        const scriptPath = path.join(updatesDir, `apply-termind-update-${Date.now()}.cmd`);
+        const scriptPath = path.join(updatesDir, `apply-termind-update-${Date.now()}.vbs`);
         fs.writeFileSync(scriptPath, scriptContent, 'utf8');
 
-        const cmdExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
-        const child = spawn(cmdExe, ['/d', '/c', scriptPath], {
+        const wscriptExe = path.join(
+          process.env.SystemRoot || 'C:\\Windows',
+          'System32',
+          'wscript.exe'
+        );
+        const child = spawn(wscriptExe, ['//B', '//NoLogo', scriptPath], {
           detached: true,
           stdio: 'ignore',
           windowsHide: true,
