@@ -147,6 +147,15 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Checkout repository (for release notes)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.test-and-version.outputs.tag }}
+
+      - name: Generate release notes from commits
+        run: node scripts/release-notes.mjs "${{ needs.test-and-version.outputs.tag }}" release-notes.md
+
       - name: Download all OS artifacts
         uses: actions/download-artifact@v4
         with:
@@ -162,7 +171,7 @@ jobs:
         with:
           tag_name: ${{ needs.test-and-version.outputs.tag }}
           name: Termind ${{ needs.test-and-version.outputs.tag }}
-          generate_release_notes: true
+          body_path: release-notes.md
           files: release-assets/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

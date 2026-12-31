@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
-  FolderCheck,
   Loader2,
   RefreshCw,
   RotateCw,
@@ -25,10 +24,184 @@ interface UpdateModalProps {
 }
 
 function formatBytes(bytes?: number): string {
-  if (!bytes || bytes <= 0) return '—';
+  if (!bytes || bytes <= 0) return '';
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} Ko`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
 }
+
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  const parts: React.ReactNode[] = [];
+  const regex = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^)]+\)|https?:\/\/[^\s)]+)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let key = 0;
+
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    if (token.startsWith('**') && token.endsWith('**')) {
+      parts.push(
+        <strong key={key++} style={{ color: 'var(--text-primary)' }}>
+          {token.slice(2, -2)}
+        </strong>
+      );
+    } else if (token.startsWith('`') && token.endsWith('`')) {
+      parts.push(
+        <code
+          key={key++}
+          className="mono"
+          style={{
+            fontSize: 11,
+            padding: '1px 5px',
+            borderRadius: 4,
+            background: 'var(--bg-hover)',
+          }}
+        >
+          {token.slice(1, -1)}
+        </code>
+      );
+    } else if (token.startsWith('[')) {
+      const linkMatch = token.match(/^\[([^\]]+)\]\((https?:\/\/[^)]+)\)$/);
+      if (linkMatch) {
+        parts.push(
+          <a
+            key={key++}
+            href={linkMatch[2]}
+            target="_blank"
+            rel="noreferrer"
+            style={{ color: 'var(--accent)', textDecoration: 'underline' }}
+          >
+            {linkMatch[1]}
+          </a>
+        );
+      } else {
+        parts.push(token);
+      }
+    } else {
+      parts.push(
+        <a
+          key={key++}
+          href={token}
+          target="_blank"
+          rel="noreferrer"
+          style={{ color: 'var(--accent)', textDecoration: 'underline' }}
+        >
+          {token}
+        </a>
+      );
+    }
+    lastIndex = match.index + token.length;
+  }
+
+  if (lastIndex < text.length) {
+    parts.push(text.slice(lastIndex));
+  }
+  return parts;
+}
+
+const ReleaseNotesView: React.FC<{ notes: string; isFr: boolean }> = ({ notes, isFr }) => {
+  const trimmed = notes.trim();
+  const lines = trimmed.split(/\r?\n/);
+
+  // Handle legacy GitHub auto-generated single-line "**Full Changelog**: https://..."
+  if (lines.length === 1 && /^\*\*Full Changelog\*\*:\s*https?:\/\//i.test(trimmed)) {
+    const url = trimmed.replace(/^\*\*Full Changelog\*\*:\s*/i, '').trim();
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+        <span style={{ color: 'var(--text-secondary)' }}>
+          {isFr
+            ? 'Améliorations et correctifs disponibles dans cette version.'
+            : 'Improvements and bug fixes included in this release.'}
+        </span>
+        <a
+          href={url}
+          target="_blank"
+          rel="noreferrer"
+          style={{
+            color: 'var(--accent)',
+            fontSize: 11.5,
+            fontWeight: 600,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+            flexShrink: 0,
+          }}
+        >
+          {isFr ? 'Voir le diff' : 'View diff'} <ExternalLink size={11} />
+        </a>
+      </div>
+    );
+  }
+
+  const blocks: React.ReactNode[] = [];
+  let listItems: React.ReactNode[] = [];
+
+  const flushList = (keyPrefix: number) => {
+    if (listItems.length > 0) {
+      blocks.push(
+        <ul
+          key={`ul-${keyPrefix}`}
+          style={{
+            margin: '4px 0 8px',
+            paddingLeft: 18,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 4,
+          }}
+        >
+          {listItems}
+        </ul>
+      );
+      listItems = [];
+    }
+  };
+
+  lines.forEach((rawLine, idx) => {
+    const line = rawLine.trim();
+    if (!line) {
+      flushList(idx);
+      return;
+    }
+    if (/^#{1,3}\s+/.test(line)) {
+      flushList(idx);
+      const heading = line.replace(/^#{1,3}\s+/, '');
+      blocks.push(
+        <div
+          key={`h-${idx}`}
+          style={{
+            fontWeight: 700,
+            fontSize: 12,
+            color: 'var(--text-primary)',
+            marginTop: blocks.length > 0 ? 8 : 0,
+            marginBottom: 4,
+          }}
+        >
+          {heading}
+        </div>
+      );
+      return;
+    }
+    if (/^[-*]\s+/.test(line)) {
+      listItems.push(
+        <li key={`li-${idx}`} style={{ color: 'var(--text-secondary)' }}>
+          {renderInlineMarkdown(line.replace(/^[-*]\s+/, ''))}
+        </li>
+      );
+      return;
+    }
+    flushList(idx);
+    blocks.push(
+      <p key={`p-${idx}`} style={{ margin: '4px 0', color: 'var(--text-secondary)' }}>
+        {renderInlineMarkdown(line)}
+      </p>
+    );
+  });
+  flushList(lines.length);
+
+  return <>{blocks}</>;
+};
 
 export const UpdateModal: React.FC<UpdateModalProps> = ({
   open,
@@ -61,24 +234,6 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     updateInfo.installMode === 'appimage_swap';
 
   const pct = Math.max(0, Math.min(100, updateInfo.downloadPercent ?? 0));
-
-  const modeLabel =
-    updateInfo.installMode === 'silent_nsis'
-      ? isFr
-        ? 'Installation silencieuse en place (sans assistant ni demande de dossier)'
-        : 'Silent in-place update (no wizard, keeps current folder)'
-      : updateInfo.installMode === 'portable_swap'
-        ? isFr
-          ? 'Remplacement automatique de l’exécutable portable + redémarrage'
-          : 'Automatic portable executable swap + relaunch'
-        : updateInfo.installMode === 'appimage_swap'
-          ? isFr
-            ? 'Remplacement automatique de l’AppImage + redémarrage'
-            : 'Automatic AppImage swap + relaunch'
-          : isFr
-            ? 'Téléchargement puis ouverture de l’installateur'
-            : 'Download and open installer';
-
   const step1Done = isInstalling || updateInfo.status === 'ready';
   const step2Active = isInstalling;
 
@@ -86,7 +241,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     <dialog
       ref={dialogRef}
       className="termind-dialog onboarding-dialog"
-      style={{ width: 'min(540px, calc(100vw - 32px))' }}
+      style={{ width: 'min(520px, calc(100vw - 32px))' }}
       aria-labelledby={titleId}
       onCancel={(e) => {
         if (isBusy) {
@@ -107,7 +262,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             style={{ borderRadius: 6, display: 'block' }}
           />
           <h1 id={titleId} style={{ margin: 0, fontSize: 15 }}>
-            {isFr ? 'Mise à jour Termind' : 'Termind Update'}
+            {isFr ? 'Mise à jour disponible' : 'Update Available'}
           </h1>
           {updateInfo.latestVersion && (
             <span
@@ -131,63 +286,27 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       </div>
 
       <div className="dialog-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {/* Target installation directory & silent mode badge */}
+        {/* Clean summary line */}
         <div
           style={{
             display: 'flex',
-            flexDirection: 'column',
-            gap: 6,
-            padding: '10px 12px',
-            borderRadius: 9,
-            background: 'var(--bg-card)',
-            border: '1px solid var(--border)',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            fontSize: 12.5,
+            color: 'var(--text-secondary)',
           }}
         >
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 8,
-              flexWrap: 'wrap',
-            }}
-          >
-            <span
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                fontSize: 12,
-                fontWeight: 600,
-                color: isSilentMode ? 'var(--ok)' : 'var(--accent)',
-              }}
-            >
-              <FolderCheck size={14} />
-              {modeLabel}
+          <span>
+            {isFr
+              ? 'Une nouvelle version de Termind est prête à être installée.'
+              : 'A new version of Termind is ready to install.'}
+          </span>
+          {updateInfo.assetSize ? (
+            <span className="badge badge-muted mono" style={{ flexShrink: 0 }}>
+              {formatBytes(updateInfo.assetSize)}
             </span>
-            {updateInfo.assetSize ? (
-              <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                {formatBytes(updateInfo.assetSize)}
-              </span>
-            ) : null}
-          </div>
-
-          {updateInfo.installDir && (
-            <div
-              className="mono trunc"
-              title={updateInfo.installDir}
-              style={{
-                fontSize: 11,
-                color: 'var(--text-secondary)',
-                padding: '4px 8px',
-                borderRadius: 6,
-                background: 'var(--bg-surface)',
-                border: '1px solid var(--border)',
-              }}
-            >
-              {updateInfo.installDir}
-            </div>
-          )}
+          ) : null}
         </div>
 
         {/* Live Progress Panel when Downloading / Installing */}
@@ -216,9 +335,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 {isInstalling ? (
                   <>
                     <RotateCw size={14} className="spin" color="var(--ok)" />
-                    {isFr
-                      ? 'Installation silencieuse et redémarrage...'
-                      : 'Installing silently & restarting...'}
+                    {isFr ? 'Installation et redémarrage...' : 'Installing & restarting...'}
                   </>
                 ) : isDownloading ? (
                   <>
@@ -230,7 +347,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 ) : (
                   <>
                     <CheckCircle2 size={14} color="var(--ok)" />
-                    {isFr ? 'Installateur prêt' : 'Installer ready'}
+                    {isFr ? 'Prêt à installer' : 'Ready to install'}
                   </>
                 )}
               </span>
@@ -239,7 +356,6 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               </span>
             </div>
 
-            {/* Progress Bar */}
             <div
               style={{
                 height: 8,
@@ -276,7 +392,6 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               </div>
             ) : null}
 
-            {/* 3-step checklist */}
             <div
               style={{
                 display: 'flex',
@@ -294,7 +409,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                   <Loader2 size={13} className="spin" color="var(--accent)" />
                 )}
                 <span>
-                  {isFr ? '1. Téléchargement du package GitHub Release' : '1. Download GitHub Release package'}
+                  {isFr ? '1. Téléchargement de la mise à jour' : '1. Downloading update'}
                 </span>
               </div>
               <div
@@ -310,11 +425,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 ) : (
                   <Sparkles size={13} color="var(--text-muted)" />
                 )}
-                <span>
-                  {isFr
-                    ? '2. Mise à jour silencieuse dans le dossier existant'
-                    : '2. Silent in-place installation in existing folder'}
-                </span>
+                <span>{isFr ? '2. Installation automatique' : '2. Automatic installation'}</span>
               </div>
               <div
                 style={{
@@ -325,9 +436,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 }}
               >
                 <RotateCw size={13} color={step2Active ? 'var(--ok)' : 'var(--text-muted)'} />
-                <span>
-                  {isFr ? '3. Redémarrage automatique de Termind' : '3. Automatic Termind restart'}
-                </span>
+                <span>{isFr ? '3. Redémarrage de Termind' : '3. Restarting Termind'}</span>
               </div>
             </div>
           </div>
@@ -361,17 +470,17 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               </button>
               <button type="button" className="btn btn-sm" onClick={onOpenManual}>
                 <ExternalLink size={12} />{' '}
-                {isFr ? 'Ouvrir l’installateur manuellement' : 'Open installer manually'}
+                {isFr ? 'Ouvrir manuellement' : 'Open manually'}
               </button>
             </div>
           </div>
         )}
 
-        {/* Release Notes */}
+        {/* Formatted Release Notes */}
         {updateInfo.releaseNotes && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)' }}>
-              {isFr ? 'Notes de version' : 'Release notes'}
+              {isFr ? 'Nouveautés' : "What's new"}
               {updateInfo.publishedAt
                 ? ` · ${new Date(updateInfo.publishedAt).toLocaleDateString(
                     isFr ? 'fr-FR' : 'en-US'
@@ -380,20 +489,17 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             </span>
             <div
               style={{
-                maxHeight: 170,
+                maxHeight: 200,
                 overflowY: 'auto',
-                padding: '10px 12px',
+                padding: '11px 13px',
                 borderRadius: 8,
                 background: 'var(--bg-surface)',
                 border: '1px solid var(--border)',
                 fontSize: 12,
                 lineHeight: 1.5,
-                color: 'var(--text-primary)',
-                whiteSpace: 'pre-wrap',
-                wordBreak: 'break-word',
               }}
             >
-              {updateInfo.releaseNotes}
+              <ReleaseNotesView notes={updateInfo.releaseNotes} isFr={isFr} />
             </div>
           </div>
         )}
