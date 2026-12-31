@@ -9,10 +9,16 @@ directories:
 files:
   - dist/**/*
   - dist-electron/**/*
+  - "!dist-electron/**/*.map"
   - resources/**/*
+  - "!resources/banner.png"
   - package.json
 
 asar: true
+compression: maximum
+electronLanguages:
+  - en-US
+  - fr
 npmRebuild: false
 nodeGypRebuild: false
 
