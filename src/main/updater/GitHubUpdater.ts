@@ -1,8 +1,9 @@
 import { app, shell, type BrowserWindow } from 'electron';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AppUpdateInfo } from '../../shared/types';
+import type { AppUpdateInfo, UpdateInstallMode } from '../../shared/types';
 import type { AuditLogger } from '../logging/AuditLogger';
 
 const REPO_OWNER = 'Thefirstalpha';
@@ -22,6 +23,13 @@ interface GitHubReleaseResponse {
   body?: string;
   published_at?: string;
   assets?: GitHubReleaseAsset[];
+}
+
+export interface InstallContext {
+  installDir: string;
+  installMode: UpdateInstallMode;
+  targetExecutable: string;
+  isPortable: boolean;
 }
 
 export function compareSemver(a: string, b: string): number {
@@ -44,15 +52,78 @@ export function compareSemver(a: string, b: string): number {
   return 0;
 }
 
+export function detectInstallContext(
+  platform: NodeJS.Platform = process.platform,
+  execPath: string = process.execPath,
+  isPackaged: boolean = app?.isPackaged ?? false,
+  env: NodeJS.ProcessEnv = process.env
+): InstallContext {
+  const fallbackDir = path.dirname(execPath);
+
+  if (!isPackaged) {
+    return {
+      installDir: fallbackDir,
+      installMode: 'manual',
+      targetExecutable: execPath,
+      isPortable: false,
+    };
+  }
+
+  if (platform === 'win32') {
+    const portableExe = env.PORTABLE_EXECUTABLE_FILE?.trim();
+    if (portableExe) {
+      return {
+        installDir: path.dirname(portableExe),
+        installMode: 'portable_swap',
+        targetExecutable: portableExe,
+        isPortable: true,
+      };
+    }
+    return {
+      installDir: path.dirname(execPath),
+      installMode: 'silent_nsis',
+      targetExecutable: execPath,
+      isPortable: false,
+    };
+  }
+
+  if (platform === 'linux') {
+    const appImage = env.APPIMAGE?.trim();
+    if (appImage) {
+      return {
+        installDir: path.dirname(appImage),
+        installMode: 'appimage_swap',
+        targetExecutable: appImage,
+        isPortable: true,
+      };
+    }
+  }
+
+  return {
+    installDir: fallbackDir,
+    installMode: 'manual',
+    targetExecutable: execPath,
+    isPortable: false,
+  };
+}
+
 export function pickReleaseAsset(
   assets: GitHubReleaseAsset[],
   platform: NodeJS.Platform = process.platform,
-  arch: string = process.arch
+  arch: string = process.arch,
+  isPortable = false
 ): GitHubReleaseAsset | undefined {
   if (!assets || assets.length === 0) return undefined;
   const lower = assets.map((a) => ({ asset: a, name: a.name.toLowerCase() }));
 
   if (platform === 'win32') {
+    if (isPortable) {
+      return (
+        lower.find((x) => x.name.endsWith('-portable.exe'))?.asset ||
+        lower.find((x) => x.name.endsWith('-setup.exe'))?.asset ||
+        lower.find((x) => x.name.endsWith('.exe'))?.asset
+      );
+    }
     return (
       lower.find((x) => x.name.endsWith('-setup.exe'))?.asset ||
       lower.find((x) => x.name.endsWith('.exe'))?.asset
@@ -74,6 +145,77 @@ export function pickReleaseAsset(
   );
 }
 
+export interface WindowsSilentScriptOptions {
+  pid: number;
+  installerPath: string;
+  installDir: string;
+  targetExecutable: string;
+  mode: 'silent_nsis' | 'portable_swap';
+  needsElevation?: boolean;
+}
+
+/**
+ * Generates a self-cleaning Windows batch script that:
+ * 1. Waits for the current Termind PID to exit so app.asar / Termind.exe are unlocked.
+ * 2. Runs the NSIS installer silently (/S /D=<installDir>, unquoted per NSIS spec)
+ *    or swaps the portable executable in place.
+ * 3. Automatically relaunches Termind.
+ */
+export function buildWindowsSilentUpdateScript(opts: WindowsSilentScriptOptions): string {
+  const escBatch = (s: string) => s.replace(/%/g, '%%');
+  const escPs = (s: string) => s.replace(/'/g, "''");
+
+  const installer = escBatch(opts.installerPath);
+  const installDir = escBatch(opts.installDir);
+  const targetExe = escBatch(opts.targetExecutable);
+
+  let installStep: string;
+  if (opts.mode === 'portable_swap') {
+    installStep = `copy /Y "${installer}" "${targetExe}" >NUL`;
+  } else if (opts.needsElevation) {
+    // Program Files or read-only directory: request UAC once, still 100% silent (/S /D=...)
+    const psInstaller = escPs(opts.installerPath);
+    const psInstallDir = escPs(opts.installDir);
+    installStep = `powershell -NoProfile -WindowStyle Hidden -Command "Start-Process -FilePath '${psInstaller}' -ArgumentList '/S /D=${psInstallDir}' -Verb RunAs -Wait"`;
+  } else {
+    // NSIS requires /D= to be the LAST parameter and UNQUOTED even when path has spaces
+    installStep = `"${installer}" /S /D=${installDir}`;
+  }
+
+  return [
+    '@echo off',
+    'setlocal',
+    'set /a tries=0',
+    ':wait_exit',
+    `tasklist /FI "PID eq ${opts.pid}" 2>NUL | find /I "${opts.pid}" >NUL`,
+    'if "%ERRORLEVEL%"=="0" (',
+    '  set /a tries+=1',
+    '  if %tries% GEQ 25 goto do_install',
+    '  timeout /t 1 /nobreak >NUL',
+    '  goto wait_exit',
+    ')',
+    ':do_install',
+    'timeout /t 1 /nobreak >NUL',
+    installStep,
+    `if exist "${targetExe}" start "" "${targetExe}"`,
+    `del /f /q "${installer}" >NUL 2>&1`,
+    'del /f /q "%~f0" >NUL 2>&1',
+    '',
+  ].join('\r\n');
+}
+
+function isDirWritable(dirPath: string): boolean {
+  try {
+    fs.accessSync(dirPath, fs.constants.W_OK);
+    const probe = path.join(dirPath, `.termind-write-probe-${process.pid}`);
+    fs.writeFileSync(probe, '');
+    fs.unlinkSync(probe);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export class GitHubUpdater {
   private state: AppUpdateInfo;
   private downloading = false;
@@ -82,10 +224,13 @@ export class GitHubUpdater {
     private getWindow: () => BrowserWindow | null,
     private logger: AuditLogger
   ) {
+    const ctx = detectInstallContext();
     this.state = {
       currentVersion: this.getCurrentVersion(),
       updateAvailable: false,
       status: 'idle',
+      installDir: ctx.installDir,
+      installMode: ctx.installMode,
     };
   }
 
@@ -110,9 +255,12 @@ export class GitHubUpdater {
 
   public async checkForUpdates(silent = false): Promise<AppUpdateInfo> {
     const currentVersion = this.getCurrentVersion();
+    const ctx = detectInstallContext();
     this.state = {
       ...this.state,
       currentVersion,
+      installDir: ctx.installDir,
+      installMode: ctx.installMode,
       status: 'checking',
       error: undefined,
     };
@@ -128,10 +276,11 @@ export class GitHubUpdater {
       });
 
       if (res.status === 404) {
-        // Repo has no published release yet
         this.state = {
           currentVersion,
           updateAvailable: false,
+          installDir: ctx.installDir,
+          installMode: ctx.installMode,
           status: 'up_to_date',
         };
         this.emit();
@@ -146,7 +295,7 @@ export class GitHubUpdater {
       const latestTag = (data.tag_name || '').trim();
       const latestVersion = latestTag.replace(/^v/i, '');
       const hasUpdate = Boolean(latestVersion && compareSemver(latestVersion, currentVersion) > 0);
-      const asset = pickReleaseAsset(data.assets ?? []);
+      const asset = pickReleaseAsset(data.assets ?? [], process.platform, process.arch, ctx.isPortable);
 
       this.state = {
         currentVersion,
@@ -154,11 +303,13 @@ export class GitHubUpdater {
         updateAvailable: hasUpdate,
         releaseName: data.name || latestTag,
         releaseUrl: data.html_url || `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases`,
-        releaseNotes: data.body?.slice(0, 2000),
+        releaseNotes: data.body?.slice(0, 3000),
         publishedAt: data.published_at,
         assetName: asset?.name,
         assetUrl: asset?.browser_download_url,
         assetSize: asset?.size,
+        installDir: ctx.installDir,
+        installMode: ctx.installMode,
         status: hasUpdate ? 'available' : 'up_to_date',
       };
       this.emit();
@@ -186,6 +337,23 @@ export class GitHubUpdater {
     }
   }
 
+  public async openManualInstaller(): Promise<void> {
+    const dest = this.state.downloadedPath;
+    if (dest && fs.existsSync(dest)) {
+      const openErr = await shell.openPath(dest);
+      if (openErr) {
+        throw new Error(openErr);
+      }
+      if (process.platform === 'win32' && dest.toLowerCase().endsWith('-setup.exe')) {
+        setTimeout(() => app.quit(), 700);
+      }
+      return;
+    }
+    if (this.state.releaseUrl) {
+      await shell.openExternal(this.state.releaseUrl);
+    }
+  }
+
   public async downloadAndInstall(): Promise<AppUpdateInfo> {
     if (this.downloading) return this.getState();
 
@@ -202,11 +370,16 @@ export class GitHubUpdater {
       return this.getState();
     }
 
+    const ctx = detectInstallContext();
     this.downloading = true;
     this.state = {
       ...this.state,
       status: 'downloading',
       downloadPercent: 0,
+      downloadedBytes: 0,
+      totalBytes: this.state.assetSize || 0,
+      installDir: ctx.installDir,
+      installMode: ctx.installMode,
       error: undefined,
     };
     this.emit();
@@ -227,6 +400,7 @@ export class GitHubUpdater {
       const totalBytes = Number(res.headers.get('content-length') || this.state.assetSize || 0);
       let receivedBytes = 0;
       let lastPct = -1;
+      let lastEmitTs = 0;
 
       const fileStream = fs.createWriteStream(destPath);
       const reader = res.body.getReader();
@@ -237,13 +411,18 @@ export class GitHubUpdater {
         if (value) {
           fileStream.write(Buffer.from(value));
           receivedBytes += value.byteLength;
-          if (totalBytes > 0) {
-            const pct = Math.min(100, Math.round((receivedBytes / totalBytes) * 100));
-            if (pct !== lastPct) {
-              lastPct = pct;
-              this.state = { ...this.state, downloadPercent: pct };
-              this.emit();
-            }
+          const now = Date.now();
+          const pct = totalBytes > 0 ? Math.min(100, Math.round((receivedBytes / totalBytes) * 100)) : 0;
+          if (pct !== lastPct || now - lastEmitTs > 250) {
+            lastPct = pct;
+            lastEmitTs = now;
+            this.state = {
+              ...this.state,
+              downloadPercent: pct,
+              downloadedBytes: receivedBytes,
+              totalBytes,
+            };
+            this.emit();
           }
         }
       }
@@ -263,8 +442,10 @@ export class GitHubUpdater {
 
       this.state = {
         ...this.state,
-        status: 'ready',
+        status: 'installing',
         downloadPercent: 100,
+        downloadedBytes: receivedBytes,
+        totalBytes: totalBytes || receivedBytes,
         downloadedPath: destPath,
       };
       this.emit();
@@ -274,17 +455,67 @@ export class GitHubUpdater {
         category: 'app',
         source: 'user',
         title: `Installation mise à jour v${this.state.latestVersion}`,
-        message: `Fichier téléchargé : ${destPath}`,
+        message: `Mode : ${ctx.installMode} | Cible : ${ctx.installDir} | Fichier : ${destPath}`,
       });
+
+      // 1. Windows silent in-place update (no NSIS wizard, no folder prompt, auto-relaunch)
+      if (
+        process.platform === 'win32' &&
+        (ctx.installMode === 'silent_nsis' || ctx.installMode === 'portable_swap')
+      ) {
+        const needsElevation =
+          ctx.installMode === 'silent_nsis' && !isDirWritable(ctx.installDir);
+        const scriptContent = buildWindowsSilentUpdateScript({
+          pid: process.pid,
+          installerPath: destPath,
+          installDir: ctx.installDir,
+          targetExecutable: ctx.targetExecutable,
+          mode: ctx.installMode,
+          needsElevation,
+        });
+        const scriptPath = path.join(updatesDir, `apply-termind-update-${Date.now()}.cmd`);
+        fs.writeFileSync(scriptPath, scriptContent, 'utf8');
+
+        const child = spawn('cmd.exe', ['/d', '/c', scriptPath], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+        child.unref();
+
+        // Give the renderer a brief moment to show the "Installing & restarting..." state
+        setTimeout(() => app.quit(), 450);
+        return this.getState();
+      }
+
+      // 2. Linux AppImage atomic in-place swap + relaunch
+      if (process.platform === 'linux' && ctx.installMode === 'appimage_swap') {
+        fs.copyFileSync(destPath, ctx.targetExecutable);
+        fs.chmodSync(ctx.targetExecutable, 0o755);
+        try {
+          fs.unlinkSync(destPath);
+        } catch {
+          // ignore
+        }
+        const child = spawn(ctx.targetExecutable, [], {
+          detached: true,
+          stdio: 'ignore',
+        });
+        child.unref();
+        setTimeout(() => app.quit(), 450);
+        return this.getState();
+      }
+
+      // 3. Fallback (macOS .dmg, Linux .deb, or dev mode): open downloaded installer
+      this.state = {
+        ...this.state,
+        status: 'ready',
+      };
+      this.emit();
 
       const openErr = await shell.openPath(destPath);
       if (openErr) {
         throw new Error(openErr);
-      }
-
-      // On Windows NSIS installer, close Termind cleanly so the setup can replace app binaries
-      if (process.platform === 'win32' && destPath.toLowerCase().endsWith('-setup.exe')) {
-        setTimeout(() => app.quit(), 700);
       }
 
       return this.getState();

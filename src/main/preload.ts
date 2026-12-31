@@ -34,6 +34,7 @@ const api: TermindApi = {
   getAppVersion: () => ipcRenderer.invoke('termind:app:version'),
   checkForUpdates: () => ipcRenderer.invoke('termind:update:check'),
   downloadAndInstallUpdate: () => ipcRenderer.invoke('termind:update:install'),
+  openUpdateInstallerManual: () => ipcRenderer.invoke('termind:update:openManual'),
   onUpdateStatus: (cb) => subscribe<AppUpdateInfo>('termind:update:status', cb),
   clipboardReadText: () => ipcRenderer.invoke('termind:clipboard:readText'),
   clipboardWriteText: (text: string) => ipcRenderer.invoke('termind:clipboard:writeText', text),

@@ -627,6 +627,8 @@ export interface SecurityAuditSnapshot {
   findings: SecurityFinding[];
 }
 
+export type UpdateInstallMode = 'silent_nsis' | 'portable_swap' | 'appimage_swap' | 'manual';
+
 export interface AppUpdateInfo {
   currentVersion: string;
   latestVersion?: string;
@@ -638,9 +640,21 @@ export interface AppUpdateInfo {
   assetName?: string;
   assetUrl?: string;
   assetSize?: number;
-  status: 'idle' | 'checking' | 'available' | 'up_to_date' | 'downloading' | 'ready' | 'error';
+  status:
+    | 'idle'
+    | 'checking'
+    | 'available'
+    | 'up_to_date'
+    | 'downloading'
+    | 'installing'
+    | 'ready'
+    | 'error';
   downloadPercent?: number;
+  downloadedBytes?: number;
+  totalBytes?: number;
   downloadedPath?: string;
+  installDir?: string;
+  installMode?: UpdateInstallMode;
   error?: string;
 }
 
@@ -653,6 +667,7 @@ export interface TermindApi {
   getAppVersion: () => Promise<string>;
   checkForUpdates: () => Promise<AppUpdateInfo>;
   downloadAndInstallUpdate: () => Promise<AppUpdateInfo>;
+  openUpdateInstallerManual: () => Promise<void>;
   onUpdateStatus: (cb: (info: AppUpdateInfo) => void) => () => void;
   clipboardReadText: () => Promise<string>;
   clipboardWriteText: (text: string) => Promise<void>;

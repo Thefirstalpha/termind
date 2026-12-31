@@ -67,6 +67,7 @@ import { QuickActionPopover, type PopoverAnchorPos } from './components/Macros/Q
 import { ProfileModal } from './components/Modals/ProfileModal';
 import { SshConfigModal } from './components/Modals/SshConfigModal';
 import { OnboardingModal } from './components/Modals/OnboardingModal';
+import { UpdateModal } from './components/Modals/UpdateModal';
 import { ResizeHandle } from './components/Common/ResizeHandle';
 import { AgentModal } from './components/Modals/AgentModal';
 import { AiSettingsModal } from './components/Modals/AiSettingsModal';
@@ -176,6 +177,7 @@ export const App: React.FC = () => {
   const [aiConfig, setAiConfig] = useState<AiConfig>(DEFAULT_AI_CONFIG);
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
   const [agentModalOpen, setAgentModalOpen] = useState(false);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
 
   // Persistent multi-session AI state (keyed by profileId & conversationId)
   const [aiConversationsByProfile, setAiConversationsByProfile] = useState<
@@ -1272,26 +1274,30 @@ export const App: React.FC = () => {
         </div>
 
         <div className="titlebar-right">
-          {updateInfo && (updateInfo.updateAvailable || updateInfo.status === 'downloading') && (
-            <button
-              type="button"
-              className="tb-pill agent-active"
-              disabled={updateInfo.status === 'downloading'}
-              onClick={() => void window.termind.downloadAndInstallUpdate()}
-              title={
-                updateInfo.assetName
-                  ? `Download & install ${updateInfo.assetName}`
-                  : `Open release v${updateInfo.latestVersion}`
-              }
-            >
-              <Download size={12} />
-              <span>
-                {updateInfo.status === 'downloading'
-                  ? `${updateInfo.downloadPercent ?? 0}%`
-                  : `Update v${updateInfo.latestVersion}`}
-              </span>
-            </button>
-          )}
+          {updateInfo &&
+            (updateInfo.updateAvailable ||
+              updateInfo.status === 'downloading' ||
+              updateInfo.status === 'installing') && (
+              <button
+                type="button"
+                className="tb-pill agent-active"
+                onClick={() => setUpdateModalOpen(true)}
+                title={
+                  updateInfo.assetName
+                    ? `Update Termind to v${updateInfo.latestVersion} (${updateInfo.assetName})`
+                    : `Open release v${updateInfo.latestVersion}`
+                }
+              >
+                <Download size={12} />
+                <span>
+                  {updateInfo.status === 'installing'
+                    ? 'Installing...'
+                    : updateInfo.status === 'downloading'
+                      ? `${updateInfo.downloadPercent ?? 0}%`
+                      : `Update v${updateInfo.latestVersion}`}
+                </span>
+              </button>
+            )}
 
           {demoMode && (
             <button
@@ -2357,9 +2363,21 @@ export const App: React.FC = () => {
         currentDemoMode={demoMode}
         updateInfo={updateInfo}
         onCheckUpdates={() => void window.termind.checkForUpdates()}
-        onInstallUpdate={() => void window.termind.downloadAndInstallUpdate()}
+        onInstallUpdate={() => {
+          setOnboardingOpen(false);
+          setUpdateModalOpen(true);
+        }}
         onComplete={(useDemo) => void handleCompleteOnboarding(useDemo)}
         onClose={() => setOnboardingOpen(false)}
+      />
+
+      <UpdateModal
+        open={updateModalOpen}
+        updateInfo={updateInfo}
+        onStartInstall={() => void window.termind.downloadAndInstallUpdate()}
+        onOpenManual={() => void window.termind.openUpdateInstallerManual()}
+        onCheckAgain={() => void window.termind.checkForUpdates()}
+        onClose={() => setUpdateModalOpen(false)}
       />
 
       {/* Native <dialog> Modals */}

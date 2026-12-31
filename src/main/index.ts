@@ -103,6 +103,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('termind:app:version', () => githubUpdater.getCurrentVersion());
   ipcMain.handle('termind:update:check', () => githubUpdater.checkForUpdates(false));
   ipcMain.handle('termind:update:install', () => githubUpdater.downloadAndInstall());
+  ipcMain.handle('termind:update:openManual', () => githubUpdater.openManualInstaller());
   ipcMain.handle('termind:clipboard:readText', () => clipboard.readText());
   ipcMain.handle('termind:clipboard:writeText', (_e, text: string) => {
     clipboard.writeText(text);

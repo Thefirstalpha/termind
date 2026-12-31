@@ -29,7 +29,12 @@ import {
   resolveProxyJumpChain,
   upsertSshConfigHostContent,
 } from '../src/main/storage/sshConfig';
-import { compareSemver, pickReleaseAsset } from '../src/main/updater/GitHubUpdater';
+import {
+  buildWindowsSilentUpdateScript,
+  compareSemver,
+  detectInstallContext,
+  pickReleaseAsset,
+} from '../src/main/updater/GitHubUpdater';
 
 describe('AI Safety Classifier', () => {
   it('flags destructive commands as critical', () => {
@@ -249,14 +254,61 @@ describe('GitHub Auto-Updater Helpers', () => {
     assert.equal(compareSemver('1.0.0', '2.0.0'), -1);
   });
 
-  it('picks the matching OS installer asset from GitHub Release', () => {
+  it('picks the matching OS installer asset from GitHub Release (including portable)', () => {
     const assets = [
       { name: 'Termind-1.1.0-win-x64-setup.exe', browser_download_url: 'https://example/win.exe', size: 10 },
+      { name: 'Termind-1.1.0-win-x64-portable.exe', browser_download_url: 'https://example/win-p.exe', size: 10 },
       { name: 'Termind-1.1.0-mac-arm64.dmg', browser_download_url: 'https://example/mac-arm.dmg', size: 10 },
       { name: 'Termind-1.1.0-linux-x64.AppImage', browser_download_url: 'https://example/linux.AppImage', size: 10 },
     ];
-    assert.equal(pickReleaseAsset(assets, 'win32', 'x64')?.name, 'Termind-1.1.0-win-x64-setup.exe');
+    assert.equal(pickReleaseAsset(assets, 'win32', 'x64', false)?.name, 'Termind-1.1.0-win-x64-setup.exe');
+    assert.equal(pickReleaseAsset(assets, 'win32', 'x64', true)?.name, 'Termind-1.1.0-win-x64-portable.exe');
     assert.equal(pickReleaseAsset(assets, 'darwin', 'arm64')?.name, 'Termind-1.1.0-mac-arm64.dmg');
     assert.equal(pickReleaseAsset(assets, 'linux', 'x64')?.name, 'Termind-1.1.0-linux-x64.AppImage');
+  });
+
+  it('detects silent install context for packaged Windows NSIS, portable, Linux AppImage, and dev mode', () => {
+    const winNsis = detectInstallContext('win32', 'C:\\Users\\demo\\AppData\\Local\\Programs\\Termind\\Termind.exe', true, {});
+    assert.equal(winNsis.installMode, 'silent_nsis');
+    assert.equal(winNsis.isPortable, false);
+
+    const winPortable = detectInstallContext('win32', 'C:\\Temp\\Termind.exe', true, {
+      PORTABLE_EXECUTABLE_FILE: 'D:\\Tools\\Termind-portable.exe',
+    });
+    assert.equal(winPortable.installMode, 'portable_swap');
+    assert.equal(winPortable.targetExecutable, 'D:\\Tools\\Termind-portable.exe');
+
+    const linuxAppImg = detectInstallContext('linux', '/tmp/.mount/termind', true, {
+      APPIMAGE: '/home/user/Applications/Termind.AppImage',
+    });
+    assert.equal(linuxAppImg.installMode, 'appimage_swap');
+
+    const devMode = detectInstallContext('win32', 'D:\\repo\\node_modules\\electron\\dist\\electron.exe', false, {});
+    assert.equal(devMode.installMode, 'manual');
+  });
+
+  it('builds a Windows silent NSIS update script with unquoted /D= and auto-relaunch', () => {
+    const script = buildWindowsSilentUpdateScript({
+      pid: 4242,
+      installerPath: 'C:\\Temp\\Termind-1.2.0-win-x64-setup.exe',
+      installDir: 'C:\\Program Files\\Termind',
+      targetExecutable: 'C:\\Program Files\\Termind\\Termind.exe',
+      mode: 'silent_nsis',
+      needsElevation: false,
+    });
+    assert.ok(script.includes('PID eq 4242'));
+    assert.ok(script.includes('"C:\\Temp\\Termind-1.2.0-win-x64-setup.exe" /S /D=C:\\Program Files\\Termind'));
+    assert.ok(script.includes('start "" "C:\\Program Files\\Termind\\Termind.exe"'));
+
+    const elevated = buildWindowsSilentUpdateScript({
+      pid: 4242,
+      installerPath: 'C:\\Temp\\Termind-1.2.0-win-x64-setup.exe',
+      installDir: 'C:\\Program Files\\Termind',
+      targetExecutable: 'C:\\Program Files\\Termind\\Termind.exe',
+      mode: 'silent_nsis',
+      needsElevation: true,
+    });
+    assert.ok(elevated.includes('-Verb RunAs -Wait'));
+    assert.ok(elevated.includes('/S /D=C:\\Program Files\\Termind'));
   });
 });
