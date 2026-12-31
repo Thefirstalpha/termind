@@ -987,6 +987,8 @@ textarea:focus-visible,
   font-size: 12.5px;
   color: var(--text-primary);
   text-align: left;
+  cursor: pointer;
+  user-select: none;
   transition: background 100ms ease;
 }
 
@@ -1060,6 +1062,8 @@ textarea:focus-visible,
   border: 1px solid transparent;
   max-width: 220px;
   flex-shrink: 0;
+  cursor: pointer;
+  user-select: none;
 }
 
 .subtab:hover {
