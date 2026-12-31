@@ -17,6 +17,10 @@ import { AuditLogger } from '../logging/AuditLogger';
 import type { DriverCallbacks, ExecAuditOptions, ServerSessionDriver } from './types';
 import { buildSecurityScoreAndFindings } from './securityParsers';
 
+function demoRandom(): number {
+  return crypto.randomBytes(4).readUInt32BE(0) / 0x100000000;
+}
+
 interface VNode {
   isDirectory: boolean;
   content?: string;
@@ -228,7 +232,7 @@ systemctl is-active nginx postgresql docker
         mode,
         owner,
         group: owner,
-        modifiedAt: now - Math.floor(Math.random() * 5000000),
+        modifiedAt: now - Math.floor(demoRandom() * 5000000),
       });
     }
   }
@@ -331,7 +335,7 @@ systemctl is-active nginx postgresql docker
       const t = this.tickCount * 0.35;
       const baseCpu = 31 + Math.sin(t) * 11 + Math.cos(t * 0.43) * 6;
       const cores = Array.from({ length: 8 }, (_, idx) => {
-        const v = baseCpu + Math.sin(t + idx * 0.85) * 18 + (Math.random() - 0.5) * 7;
+        const v = baseCpu + Math.sin(t + idx * 0.85) * 18 + (demoRandom() - 0.5) * 7;
         return Math.round(Math.max(3, Math.min(98, v)) * 10) / 10;
       });
       const totalCpu = Math.round((cores.reduce((a, b) => a + b, 0) / cores.length) * 10) / 10;
@@ -346,8 +350,8 @@ systemctl is-active nginx postgresql docker
       const swapTotal = 8 * 1024 ** 3;
       const swapUsed = Math.round(swapTotal * 0.14);
 
-      const rxRate = Math.round(14_200_000 + Math.sin(t * 0.7) * 6_500_000 + Math.random() * 2_400_000);
-      const txRate = Math.round(7_800_000 + Math.cos(t * 0.6) * 3_100_000 + Math.random() * 1_600_000);
+      const rxRate = Math.round(14_200_000 + Math.sin(t * 0.7) * 6_500_000 + demoRandom() * 2_400_000);
+      const txRate = Math.round(7_800_000 + Math.cos(t * 0.6) * 3_100_000 + demoRandom() * 1_600_000);
       this.rxTotal += Math.round((rxRate * intervalMs) / 1000);
       this.txTotal += Math.round((txRate * intervalMs) / 1000);
 
@@ -419,8 +423,8 @@ systemctl is-active nginx postgresql docker
           },
         ],
         diskIo: {
-          readBytesPerSec: Math.round(28_000_000 + Math.random() * 19_000_000),
-          writeBytesPerSec: Math.round(14_000_000 + Math.random() * 11_000_000),
+          readBytesPerSec: Math.round(28_000_000 + demoRandom() * 19_000_000),
+          writeBytesPerSec: Math.round(14_000_000 + demoRandom() * 11_000_000),
         },
         network: [
           {
@@ -447,7 +451,7 @@ systemctl is-active nginx postgresql docker
       // Subtly jitter live process CPU
       for (const p of this.processes) {
         if (p.cpuPercent > 1) {
-          p.cpuPercent = Math.round(Math.max(0.5, p.cpuPercent + (Math.random() - 0.5) * 1.8) * 10) / 10;
+          p.cpuPercent = Math.round(Math.max(0.5, p.cpuPercent + (demoRandom() - 0.5) * 1.8) * 10) / 10;
         }
       }
 
@@ -1072,7 +1076,7 @@ systemctl is-active nginx postgresql docker
     } else {
       c.state = 'running';
       c.status = 'Up less than a minute (healthy)';
-      c.cpuPercent = Math.round((2 + Math.random() * 14) * 10) / 10;
+      c.cpuPercent = Math.round((2 + demoRandom() * 14) * 10) / 10;
     }
     return { stdout: `${c.name}\n`, stderr: '', exitCode: 0, durationMs: 55 };
   }

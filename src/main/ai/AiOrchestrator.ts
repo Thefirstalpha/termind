@@ -398,8 +398,13 @@ export class AiOrchestrator {
   }
 
   public async listOllamaModels(baseUrl: string): Promise<string[]> {
-    const clean = baseUrl.replace(/\/$/, '') || 'http://localhost:11434';
-    const res = await fetch(`${clean}/api/tags`, { signal: AbortSignal.timeout(4000) });
+    const raw = (baseUrl || '').trim() || 'http://127.0.0.1:11434';
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('URL Ollama invalide : protocole http ou https requis.');
+    }
+    const tagsUrl = new URL('/api/tags', parsed.origin);
+    const res = await fetch(tagsUrl, { signal: AbortSignal.timeout(4000) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = (await res.json()) as { models?: Array<{ name: string }> };
     return (data.models ?? []).map((m) => m.name);

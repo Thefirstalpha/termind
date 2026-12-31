@@ -1,20 +1,31 @@
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 
-const currentTag = process.argv[2] || '';
-const outPath = process.argv[3] || 'release-notes.md';
+const TAG_REGEX = /^v\d+\.\d+\.\d+$/;
+const rawTag = (process.argv[2] || '').trim();
+const currentTag = TAG_REGEX.test(rawTag) ? rawTag : '';
 
-function runGit(cmd) {
+const safeOutName = path.basename((process.argv[3] || 'release-notes.md').trim()) || 'release-notes.md';
+const outPath = path.resolve(process.cwd(), safeOutName);
+
+function runGit(args) {
   try {
-    return execSync(cmd, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    return execFileSync('git', args, {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
   } catch {
     return '';
   }
 }
 
 function getPreviousTag(tag) {
-  const tagsRaw = runGit('git tag --sort=-v:refname --list "v[0-9]*.[0-9]*.[0-9]*"');
-  const tags = tagsRaw.split(/\r?\n/).map((t) => t.trim()).filter(Boolean);
+  const tagsRaw = runGit(['tag', '--sort=-v:refname', '--list', 'v[0-9]*.[0-9]*.[0-9]*']);
+  const tags = tagsRaw
+    .split(/\r?\n/)
+    .map((t) => t.trim())
+    .filter((t) => TAG_REGEX.test(t));
   if (!tag) return tags[1] || '';
   const idx = tags.indexOf(tag);
   if (idx >= 0 && idx + 1 < tags.length) return tags[idx + 1];
@@ -42,7 +53,7 @@ function formatCommitLine(subject) {
 
 const prevTag = getPreviousTag(currentTag);
 const range = prevTag && currentTag ? `${prevTag}..${currentTag}` : currentTag || 'HEAD';
-const rawCommits = runGit(`git log ${range} --no-merges --pretty=format:"%s"`)
+const rawCommits = runGit(['log', range, '--no-merges', '--pretty=format:%s'])
   .split(/\r?\n/)
   .map((s) => s.trim())
   .filter((s) => s && !/^chore\(release\):/i.test(s));
@@ -81,4 +92,4 @@ if (prevTag && currentTag) {
 
 const body = `${sections.join('\n\n')}\n`;
 fs.writeFileSync(outPath, body, 'utf8');
-console.log(`[Termind] Generated release notes (${rawCommits.length} commit(s)) -> ${outPath}`);
+console.log(`[Termind] Generated release notes (${rawCommits.length} commit(s)) -> ${safeOutName}`);

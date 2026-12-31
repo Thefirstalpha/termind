@@ -9,6 +9,25 @@ import type { AuditLogger } from '../logging/AuditLogger';
 const REPO_OWNER = 'Thefirstalpha';
 const REPO_NAME = 'termind';
 const LATEST_RELEASE_API = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest`;
+const ALLOWED_RELEASE_HOSTS = new Set([
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+]);
+
+function validateTrustedGitHubUrl(rawUrl: string): string {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== 'https:' || !ALLOWED_RELEASE_HOSTS.has(parsed.hostname)) {
+    throw new Error(`Untrusted release URL blocked: ${parsed.origin}`);
+  }
+  if (
+    parsed.hostname === 'github.com' &&
+    !parsed.pathname.startsWith(`/${REPO_OWNER}/${REPO_NAME}/releases/`)
+  ) {
+    throw new Error(`Untrusted GitHub release path blocked: ${parsed.pathname}`);
+  }
+  return parsed.toString();
+}
 
 export interface GitHubReleaseAsset {
   name: string;
@@ -350,7 +369,7 @@ export class GitHubUpdater {
       return;
     }
     if (this.state.releaseUrl) {
-      await shell.openExternal(this.state.releaseUrl);
+      await shell.openExternal(validateTrustedGitHubUrl(this.state.releaseUrl));
     }
   }
 
@@ -365,10 +384,12 @@ export class GitHubUpdater {
     const assetName = this.state.assetName;
     if (!assetUrl || !assetName) {
       if (this.state.releaseUrl) {
-        await shell.openExternal(this.state.releaseUrl);
+        await shell.openExternal(validateTrustedGitHubUrl(this.state.releaseUrl));
       }
       return this.getState();
     }
+
+    const safeAssetUrl = validateTrustedGitHubUrl(assetUrl);
 
     const ctx = detectInstallContext();
     this.downloading = true;
@@ -385,7 +406,7 @@ export class GitHubUpdater {
     this.emit();
 
     try {
-      const res = await fetch(assetUrl, {
+      const res = await fetch(safeAssetUrl, {
         headers: { 'User-Agent': `Termind/${this.state.currentVersion}` },
         redirect: 'follow',
       });
@@ -434,7 +455,7 @@ export class GitHubUpdater {
 
       if (process.platform === 'linux' && destPath.toLowerCase().endsWith('.appimage')) {
         try {
-          fs.chmodSync(destPath, 0o755);
+          fs.chmodSync(destPath, 0o700);
         } catch {
           // ignore
         }
@@ -476,7 +497,8 @@ export class GitHubUpdater {
         const scriptPath = path.join(updatesDir, `apply-termind-update-${Date.now()}.cmd`);
         fs.writeFileSync(scriptPath, scriptContent, 'utf8');
 
-        const child = spawn('cmd.exe', ['/d', '/c', scriptPath], {
+        const cmdExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
+        const child = spawn(cmdExe, ['/d', '/c', scriptPath], {
           detached: true,
           stdio: 'ignore',
           windowsHide: true,
@@ -491,7 +513,7 @@ export class GitHubUpdater {
       // 2. Linux AppImage atomic in-place swap + relaunch
       if (process.platform === 'linux' && ctx.installMode === 'appimage_swap') {
         fs.copyFileSync(destPath, ctx.targetExecutable);
-        fs.chmodSync(ctx.targetExecutable, 0o755);
+        fs.chmodSync(ctx.targetExecutable, 0o700);
         try {
           fs.unlinkSync(destPath);
         } catch {
